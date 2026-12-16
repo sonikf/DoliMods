@@ -5,9 +5,10 @@
  */
 
 /*
- * Map of the events and interventions (maps_events.php): one color per user, the hour in each marker, the line of
- * the day of each user, and the assignment to an employee (selection on the map, nearest employees, or groups of
- * nearby visits proposed by "Suggest"). Needs Leaflet, Leaflet.markercluster and js/osmmaptools.js.
+ * Map of the events and interventions (maps_events.php), with the items of other modules: one color per assignee,
+ * the hour in each marker, the route of the day of each assignee, and the assignment of the items to an employee
+ * (selection on the map, nearest employees on the same days, or groups of nearby visits proposed by "Suggest").
+ * Needs Leaflet, Leaflet.markercluster and js/osmmarkers.js (OsmMapTools).
  */
 (function(window) {
 	"use strict";
@@ -54,11 +55,19 @@
 		/* ---------- Markers ---------- */
 
 		function colorOf(key) {
-			return colors[key] || "#6b7280";
+			if (colors[key]) {
+				return colors[key];
+			}
+			var other = (cfg.others || []).filter(function(o) { return o.key === key; })[0];
+			return (other && other.color) ? other.color : "#6b7280";
 		}
 		function nameOf(key) {
 			if (names[key]) {
 				return names[key];
+			}
+			var other = (cfg.others || []).filter(function(o) { return o.key === key; })[0];
+			if (other) {
+				return other.name;
 			}
 			var found = key;
 			Object.keys(cfg.choices || {}).forEach(function(g) {
@@ -95,7 +104,7 @@
 			}
 		});
 
-		/* Markers of the users checked, and the line of the day of each one, in the order of the hours */
+		/* Markers of the assignees checked, and the line of the day of each one, in the order of the hours */
 		function refresh() {
 			group.clearLayers();
 			group.addLayers(markers.filter(function(m) { return visible(m.osmItem); }));
@@ -122,7 +131,7 @@
 			});
 		}
 
-		/* ---------- Legend: one line per user, the items not assigned, the lines of the days ---------- */
+		/* ---------- Legend: one line per assignee, the items not assigned, the lines of the days ---------- */
 
 		var legend = document.getElementById("osm_events_legend");
 		function legendLine(key, color, label, onchange, css) {
@@ -209,15 +218,22 @@
 			}
 		});
 
-		/* Who may be proposed: the choices of the list (active employees) */
+		/* Who may be proposed: the choices of the list (active users, employees of the modules) */
 		var choosable = {};
 		Object.keys(cfg.choices || {}).forEach(function(g) {
 			Object.keys(cfg.choices[g]).forEach(function(k) { choosable[k] = true; });
 		});
+		var bases = {};
+		(cfg.others || []).forEach(function(o) {
+			if (o.lat !== null && o.lon !== null) {
+				bases[o.key] = {lat: o.lat, lon: o.lon};
+			}
+		});
 
-		/* Employees near some items: distance to their closest located item on the same days, with the number of their
-		 * items on these days. plan: items proposed to each one meanwhile (they count as their items). */
-		function candidates(sel, plan) {
+		/* Employees near some items: distance to their closest located item on the same days (or to their base given
+		 * by their module), with the number of their items on these days. plan: items proposed to each one meanwhile
+		 * (they count as their items). usersonly: events and interventions are assigned only to users. */
+		function candidates(sel, plan, usersonly) {
 			sel = sel.filter(function(i) { return i.place.state === "ok"; });
 			if (!sel.length) {
 				return [];
@@ -225,10 +241,10 @@
 			var days = {}, insel = {};
 			sel.forEach(function(i) { days[i.day] = true; insel[i.key] = true; });
 			var keys = {};
-			Object.keys(names).concat(Object.keys(plan)).forEach(function(k) { keys[k] = true; });
+			Object.keys(names).concat(Object.keys(bases), Object.keys(plan)).forEach(function(k) { keys[k] = true; });
 			var list = [];
 			Object.keys(keys).forEach(function(key) {
-				if (cfg.canassign && !choosable[key]) {
+				if ((usersonly && key.indexOf("user-") !== 0) || (cfg.canassign && !choosable[key])) {
 					return;
 				}
 				var points = [], load = 0;
@@ -241,6 +257,9 @@
 						}
 					}
 				});
+				if (bases[key]) {
+					points.push(bases[key]);
+				}
 				if (!points.length) {
 					return;
 				}
@@ -253,8 +272,8 @@
 			return rank(list);
 		}
 
-		/* Nearest and least loaded: among the employees at most "radius" km farther than the nearest one, the fewest items
-		 * first; the others after, nearest first */
+		/* Nearest and least loaded: among the employees at most "radius" km farther than the nearest one, the one with
+		 * the fewest items first (then the nearest); the others after, nearest first */
 		function rank(list) {
 			if (!list.length) {
 				return list;
@@ -270,7 +289,9 @@
 		}
 
 		function nearest() {
-			return candidates(selectedItems(), {}).slice(0, 5);
+			var sel = selectedItems();
+			var usersonly = sel.some(function(i) { return i.type === "event" || i.type === "intervention"; });
+			return candidates(sel, {}, usersonly).slice(0, 5);
 		}
 
 		function post(keys, assignee) {
@@ -361,7 +382,8 @@
 			/* Proposals: the biggest groups first; what is proposed counts in the load of the employee */
 			var plan = {};
 			groups.slice().sort(function(a, b) { return b.items.length - a.items.length; }).forEach(function(g) {
-				var c = candidates(g.items, plan)[0];
+				var usersonly = g.items.some(function(i) { return i.type === "event" || i.type === "intervention"; });
+				var c = candidates(g.items, plan, usersonly)[0];
 				if (c) {
 					g.assignee = c.key;
 					g.km = c.km;
@@ -750,7 +772,17 @@
 			return document.querySelector("#osm_events_list tr[data-key=\"" + key + "\"] td.osm-evt-place");
 		}
 		function locateUrl(place) {
-			return cfg.geocodeurl + "?" + new URLSearchParams({mode: place.mode, id: place.id}).toString();
+			if (place.mode === "thirdparty" || place.mode === "contact") {
+				return cfg.geocodeurl + "?" + new URLSearchParams({mode: place.mode, id: place.id}).toString();
+			}
+			/* Object of another module: address signed by the server */
+			var q = new URLSearchParams(place.fields || {});
+			q.set("action", "locate");
+			q.set("type", place.mode);
+			q.set("id", place.id);
+			q.set("sign", place.sign || "");
+			q.set("token", cfg.token);
+			return cfg.eventsurl + "?" + q.toString();
 		}
 		function next() {
 			var place = todo.shift();

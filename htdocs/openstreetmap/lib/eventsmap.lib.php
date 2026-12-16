@@ -19,6 +19,7 @@
  *  \brief			Map of the events of the agenda and of the interventions, per user
  *
  *  Items are placed at the address of their third party (or contact), with the coordinates stored by the module.
+ *  Other modules add their own items with hooks (see HOOKS.md).
  */
 
 dol_include_once('/openstreetmap/lib/openstreetmap.lib.php');
@@ -268,12 +269,13 @@ function openstreetmap_events_compare($a, $b)
 }
 
 /**
- *  Add the place of each item: coordinates given by the item, or stored for its third party or contact; else 'pending'
- *  (located by the browser) or 'none' (no address). One request per kind of object.
+ *  Add the place of each item: coordinates given by the item, or stored for its third party, contact or object of
+ *  another module (address given by the item); else 'pending' (located by the browser), else 'none' (no address).
+ *  One request per kind of object.
  *
  *  @param		DoliDB		$db			Database handler
  *  @param		User		$user		User
- *  @param		array<int,array<string,mixed>>	$items	Items of openstreetmap_events_items()
+ *  @param		array<int,array<string,mixed>>	$items	Items of openstreetmap_events_items() and of other modules
  *  @return		array<int,array<string,mixed>>			Items with 'place' => array(mode, id, lat, lon, state, address, name)
  */
 function openstreetmap_events_places($db, $user, $items)
@@ -317,11 +319,12 @@ function openstreetmap_events_places($db, $user, $items)
 		}
 		$db->free($resql);
 	}
+	$stored = openstreetmap_events_stored($db, $items);
 	foreach ($items as $i => $item) {
 		$given = $item['place'];
 		$none = array('mode' => '', 'id' => 0, 'lat' => null, 'lon' => null, 'state' => 'none', 'address' => '', 'name' => (string) (isset($given['name']) ? $given['name'] : ''));
 		if (isset($given['lat'], $given['lon'])) {
-			// Coordinates given by the item
+			// Coordinates given by the module of the item
 			$none['lat'] = (float) $given['lat'];
 			$none['lon'] = (float) $given['lon'];
 			$none['state'] = 'ok';
@@ -330,6 +333,25 @@ function openstreetmap_events_places($db, $user, $items)
 		} elseif (!empty($given['thirdparty']) || !empty($given['contact'])) {
 			$key = (!empty($given['thirdparty']) ? 'thirdparty-'.((int) $given['thirdparty']) : 'contact-'.((int) $given['contact']));
 			$items[$i]['place'] = isset($places[$key]) ? $places[$key] : $none;
+		} elseif (!empty($given['type']) && !empty($given['id'])) {
+			// Object of another module with its address: coordinates stored by this module (located once)
+			$obj = (object) array('address' => (string) $given['address'], 'zip' => (string) $given['zip'], 'town' => (string) $given['town'], 'country_code' => ((string) $given['country_code'] !== '' ? (string) $given['country_code'] : $mysoc->country_code), 'country' => '');
+			$storedkey = (string) $given['type'].'-'.((int) $given['id']);
+			$point = openstreetmap_get_coordinates($db, (string) $given['type'], (int) $given['id'], $obj, (isset($stored[$storedkey]) ? $stored[$storedkey] : array()), 1);
+			$place = array('mode' => (string) $given['type'], 'id' => (int) $given['id'], 'lat' => null, 'lon' => null, 'state' => 'none', 'address' => openstreetmap_list_address($obj), 'name' => $none['name']);
+			if (isset($point['lat'])) {
+				$place['lat'] = (float) $point['lat'];
+				$place['lon'] = (float) $point['lon'];
+				$place['state'] = 'ok';
+			} elseif (!empty($point['pending']) || (isset($point['error']) && $point['error'] != 'ZERO_RESULTS')) {
+				$place['state'] = (trim($obj->address.$obj->zip.$obj->town) !== '' ? 'pending' : 'none');
+				// Signed: the browser may ask to locate this address of this object, and no other
+				$place['sign'] = openstreetmap_events_place_sign($place['mode'], $place['id'], openstreetmap_address_key($obj));
+				$place['fields'] = array('address' => $obj->address, 'zip' => $obj->zip, 'town' => $obj->town, 'country_code' => $obj->country_code);
+			} else {
+				$place['state'] = 'notfound';
+			}
+			$items[$i]['place'] = $place;
 		} else {
 			$items[$i]['place'] = $none;
 		}
@@ -338,14 +360,242 @@ function openstreetmap_events_places($db, $user, $items)
 }
 
 /**
- *  Return the users of the items with a color each: the color of the user card, else a color of a palette not close
- *  to a color already used. One request.
+ *  Stored coordinates of the objects of other modules given by the items, read in one request per type
+ *
+ *  @param		DoliDB		$db			Database handler
+ *  @param		array<int,array<string,mixed>>	$items	Items
+ *  @return		array<string,array<string,mixed>>		Stored row per 'type-id'
+ */
+function openstreetmap_events_stored($db, $items)
+{
+	global $conf;
+
+	$ids = array();
+	foreach ($items as $item) {
+		$given = $item['place'];
+		if (!isset($given['lat'], $given['lon']) && empty($given['thirdparty']) && empty($given['contact']) && !empty($given['type']) && !empty($given['id'])) {
+			$ids[(string) $given['type']][] = (int) $given['id'];
+		}
+	}
+	$stored = array();
+	foreach ($ids as $type => $list) {
+		$sql = "SELECT rowid, fk_object, latitude, longitude, address, result_code, result_label FROM ".$db->prefix()."openstreetmap_geo";
+		$sql .= " WHERE type_object = '".$db->escape($type)."' AND fk_object IN (".$db->sanitize(implode(',', array_unique($list))).")";
+		$sql .= " AND entity = ".((int) $conf->entity);
+		$resql = $db->query($sql);
+		if (!$resql) {
+			dol_syslog("openstreetmap_events_stored: ".$db->lasterror(), LOG_ERR);
+			continue;
+		}
+		while ($obj = $db->fetch_object($resql)) {
+			$stored[$type.'-'.((int) $obj->fk_object)] = (array) $obj;
+		}
+		$db->free($resql);
+	}
+	return $stored;
+}
+
+/**
+ *  Return the signature of the address of an object of another module, so that ajax/events.php locates only the
+ *  addresses that a page gave
+ *
+ *  @param		string		$type		Type of object (as stored in llx_openstreetmap_geo)
+ *  @param		int			$id			Id of object
+ *  @param		string		$addresskey	Address (openstreetmap_address_key())
+ *  @return		string
+ */
+function openstreetmap_events_place_sign($type, $id, $addresskey)
+{
+	global $conf;
+
+	$secret = (!empty($conf->file->instance_unique_id) ? $conf->file->instance_unique_id : getDolGlobalString('MAIN_INFO_SOCIETE_NOM')).'|openstreetmap';
+	return hash_hmac('sha256', $type.'|'.((int) $id).'|'.$addresskey, $secret);
+}
+
+/**
+ *  Ask the other modules for their items of the map of events (hook getEventsMapItems of the context
+ *  'openstreetmapeventsmap') and keep only valid data. See HOOKS.md.
+ *
+ *  @param		HookManager	$hookmanager	Hook manager, with the context 'openstreetmapeventsmap'
+ *  @param		int			$from			Start of the period (timestamp, included)
+ *  @param		int			$to				End of the period (timestamp, excluded)
+ *  @param		int[]		$userids		Users chosen in the filter (empty = all)
+ *  @return		array{items:array<int,array<string,mixed>>,assignees:array<string,array<string,mixed>>}
+ */
+function openstreetmap_events_hook_items($hookmanager, $from, $to, $userids)
+{
+	$result = array('items' => array(), 'assignees' => array());
+	$parameters = array('from' => (int) $from, 'to' => (int) $to, 'userids' => array_values(array_map('intval', $userids)));
+	$object = null;
+	$action = 'list';
+	openstreetmap_events_hook_reset($hookmanager);
+	$reshook = $hookmanager->executeHooks('getEventsMapItems', $parameters, $object, $action);
+	if ($reshook < 0) {
+		dol_syslog("openstreetmap_events_hook_items: ".$hookmanager->error, LOG_WARNING);
+	}
+	$res = is_array($hookmanager->resArray) ? $hookmanager->resArray : array();
+	foreach ((isset($res['assignees']) && is_array($res['assignees']) ? $res['assignees'] : array()) as $raw) {
+		$assignee = openstreetmap_events_clean_assignee($raw);
+		if ($assignee) {
+			$result['assignees'][$assignee['key']] = $assignee;
+		}
+	}
+	foreach ((isset($res['items']) && is_array($res['items']) ? $res['items'] : array()) as $raw) {
+		$item = openstreetmap_events_clean_item($raw);
+		// Only the items of the period
+		if ($item && ($item['start'] >= $to || max($item['start'], (int) $item['end']) < $from)) {
+			$item = null;
+		}
+		if ($item && count($result['items']) < OPENSTREETMAP_EVENTS_MAX) {
+			$result['items'][] = $item;
+		}
+	}
+	return $result;
+}
+
+/**
+ *  Return a key of item or of assignee given by another module ("<code>-<id>", code in lower case letters, digits and
+ *  _), or '' if not valid. The codes of this module (event, intervention, user) can not be used for items.
+ *
+ *  @param		mixed		$key		Key
+ *  @param		bool		$isitem		Key of an item
+ *  @return		string
+ */
+function openstreetmap_events_clean_key($key, $isitem)
+{
+	if (!is_string($key) || !preg_match('/^([a-z][a-z0-9_]{0,30})-([0-9]{1,10})$/', $key, $reg)) {
+		return '';
+	}
+	if ($isitem && in_array($reg[1], array('event', 'intervention', 'user'))) {
+		return '';
+	}
+	return $key;
+}
+
+/**
+ *  Return a text given by another module: one line, without HTML, 255 characters at most
+ *
+ *  @param		mixed		$value		Value
+ *  @return		string
+ */
+function openstreetmap_events_clean_text($value)
+{
+	return is_scalar($value) ? dol_trunc(trim(preg_replace('/\s+/u', ' ', dol_string_nohtmltag((string) $value, 0))), 255, 'right', 'UTF-8', 1) : '';
+}
+
+/**
+ *  Check and clean an item given by another module, see HOOKS.md
+ *
+ *  @param		mixed		$raw		Item
+ *  @return		?array<string,mixed>	Item, or null if not valid
+ *  @phan-suppress PhanPluginMoreSpecificActualReturnType
+ */
+function openstreetmap_events_clean_item($raw)
+{
+	if (!is_array($raw) || empty($raw['key']) || !isset($raw['start']) || !is_numeric($raw['start'])) {
+		return null;
+	}
+	$key = openstreetmap_events_clean_key($raw['key'], true);
+	if ($key === '') {
+		dol_syslog("openstreetmap_events_clean_item: key not valid", LOG_WARNING);
+		return null;
+	}
+	$item = array(
+		// @phpstan-ignore argument.type (the PHPDoc of dol_substr() wrongly types $start as string in Dolibarr 18)
+		'key' => $key, 'type' => 'other', 'id' => (int) dol_substr($key, strrpos($key, '-') + 1),
+		'source' => openstreetmap_events_clean_text(isset($raw['source']) ? $raw['source'] : ''),
+		'label' => openstreetmap_events_clean_text(isset($raw['label']) ? $raw['label'] : ''),
+		'ref' => openstreetmap_events_clean_text(isset($raw['ref']) ? $raw['ref'] : ''),
+		'kind' => openstreetmap_events_clean_text(isset($raw['kind']) ? $raw['kind'] : ''),
+		'start' => (int) $raw['start'],
+		'end' => (isset($raw['end']) && is_numeric($raw['end']) && $raw['end'] > $raw['start']) ? (int) $raw['end'] : null,
+		'fullday' => empty($raw['fullday']) ? 0 : 1,
+		'done' => empty($raw['done']) ? 0 : 1,
+		'assignable' => empty($raw['assignable']) ? 0 : 1,
+		'icon' => (isset($raw['icon']) && is_string($raw['icon']) && preg_match('/^fa-[a-z0-9-]{1,40}$/', $raw['icon'])) ? $raw['icon'] : 'fa-tasks',
+		'url' => '', 'users' => array(), 'assignees' => array(), 'lines' => array(),
+		'socid' => 0, 'socname' => '', 'contactid' => 0, 'location' => '',
+	);
+	// Link: a page of this Dolibarr only (path from the root of Dolibarr, or URL starting with it)
+	if (isset($raw['url']) && is_string($raw['url']) && preg_match('/^\/[^\/\\\\]/', $raw['url']) && !preg_match('/["<>\s]|javascript:/i', $raw['url'])) {
+		$item['url'] = strpos($raw['url'], DOL_URL_ROOT.'/') === 0 ? $raw['url'] : DOL_URL_ROOT.$raw['url'];
+	}
+	foreach ((isset($raw['assignees']) && is_array($raw['assignees']) ? $raw['assignees'] : array()) as $assignee) {
+		$assignee = openstreetmap_events_clean_key($assignee, false);
+		if ($assignee !== '' && !in_array($assignee, $item['assignees']) && count($item['assignees']) < 20) {
+			$item['assignees'][] = $assignee;
+			if (strpos($assignee, 'user-') === 0) {
+				// @phpstan-ignore argument.type (the PHPDoc of dol_substr() wrongly types $start as string in Dolibarr 18)
+				$item['users'][] = (int) dol_substr($assignee, 5);
+			}
+		}
+	}
+	foreach ((isset($raw['lines']) && is_array($raw['lines']) ? array_slice($raw['lines'], 0, 10) : array()) as $line) {
+		$line = openstreetmap_events_clean_text($line);
+		if ($line !== '') {
+			$item['lines'][] = $line;
+		}
+	}
+	// Place: coordinates, or a third party or contact of Dolibarr, or an object of the module with its address
+	$place = (isset($raw['place']) && is_array($raw['place'])) ? $raw['place'] : array();
+	$item['place'] = array('name' => openstreetmap_events_clean_text(isset($place['name']) ? $place['name'] : ''));
+	if (isset($place['lat'], $place['lon']) && is_numeric($place['lat']) && is_numeric($place['lon']) && abs((float) $place['lat']) <= 90 && abs((float) $place['lon']) <= 180) {
+		$item['place']['lat'] = (float) $place['lat'];
+		$item['place']['lon'] = (float) $place['lon'];
+		$item['place']['address'] = openstreetmap_events_clean_text(isset($place['address']) ? $place['address'] : '');
+	} elseif (!empty($place['thirdparty']) && is_numeric($place['thirdparty'])) {
+		$item['place']['thirdparty'] = (int) $place['thirdparty'];
+		$item['socid'] = (int) $place['thirdparty'];
+	} elseif (!empty($place['contact']) && is_numeric($place['contact'])) {
+		$item['place']['contact'] = (int) $place['contact'];
+	} elseif (!empty($place['type']) && is_string($place['type']) && preg_match('/^[a-z][a-z0-9_]{0,15}$/', $place['type']) && !in_array($place['type'], array('thirdparty', 'contact', 'member', 'user', 'company')) && !empty($place['id']) && is_numeric($place['id'])) {
+		$item['place']['type'] = $place['type'];
+		$item['place']['id'] = (int) $place['id'];
+		foreach (array('address', 'zip', 'town', 'country_code') as $field) {
+			$item['place'][$field] = openstreetmap_events_clean_text(isset($place[$field]) ? $place[$field] : '');
+		}
+		$item['place']['country_code'] = preg_match('/^[A-Za-z]{2}$/', $item['place']['country_code']) ? dol_strtoupper($item['place']['country_code']) : '';
+	}
+	return $item;
+}
+
+/**
+ *  Check and clean an assignee given by another module (somebody or something items can be assigned to)
+ *
+ *  @param		mixed		$raw		Assignee
+ *  @return		?array{key:string,name:string,group:string,color:string,lat:?float,lon:?float}	Assignee, or null if not valid
+ */
+function openstreetmap_events_clean_assignee($raw)
+{
+	if (!is_array($raw)) {
+		return null;
+	}
+	$key = openstreetmap_events_clean_key(isset($raw['key']) ? $raw['key'] : '', false);
+	$name = openstreetmap_events_clean_text(isset($raw['name']) ? $raw['name'] : '');
+	if ($key === '' || $name === '' || strpos($key, 'user-') === 0) {
+		return null;
+	}
+	$assignee = array('key' => $key, 'name' => $name, 'group' => openstreetmap_events_clean_text(isset($raw['group']) ? $raw['group'] : ''), 'color' => '', 'lat' => null, 'lon' => null);
+	if (isset($raw['color']) && is_string($raw['color']) && preg_match('/^#?([0-9a-f]{6})$/i', $raw['color'], $reg)) {
+		$assignee['color'] = '#'.dol_strtolower($reg[1]);
+	}
+	if (isset($raw['lat'], $raw['lon']) && is_numeric($raw['lat']) && is_numeric($raw['lon']) && abs((float) $raw['lat']) <= 90 && abs((float) $raw['lon']) <= 180) {
+		$assignee['lat'] = (float) $raw['lat'];
+		$assignee['lon'] = (float) $raw['lon'];
+	}
+	return $assignee;
+}
+
+/**
+ *  Return the assignees of the items (users of Dolibarr and assignees of other modules) with a color each: the color of
+ *  the user card or given by the module, else a color of a palette not close to a color already used. One request.
  *
  *  @param		DoliDB		$db			Database handler
  *  @param		array<int,array<string,mixed>>	$items		Items
+ *  @param		array<string,array<string,mixed>>	$others	Assignees of other modules, per key
  *  @return		array<string,array{key:string,name:string,color:string,group:string,count:int,lat:?float,lon:?float}>	Per key, users first then by name
  */
-function openstreetmap_events_assignees($db, $items)
+function openstreetmap_events_assignees($db, $items, $others)
 {
 	$counts = array();
 	foreach ($items as $item) {
@@ -373,6 +623,14 @@ function openstreetmap_events_assignees($db, $items)
 			$db->free($resql);
 		}
 	}
+	$named = array();
+	foreach ($others as $key => $other) {
+		if (isset($counts[$key])) {
+			$named[] = $other;
+		}
+	}
+	usort($named, 'openstreetmap_events_compare_name');
+	$rows = array_merge($rows, $named);
 
 	$palette = array('#2563eb', '#dc2626', '#16a34a', '#9333ea', '#ea580c', '#0891b2', '#ca8a04', '#db2777', '#4b5563', '#65a30d', '#7c3aed', '#0d9488');
 	$taken = array();
@@ -403,6 +661,18 @@ function openstreetmap_events_assignees($db, $items)
 		$assignees[$row['key']] = $row;
 	}
 	return $assignees;
+}
+
+/**
+ *  Compare 2 assignees by name
+ *
+ *  @param		array<string,mixed>	$a		Assignee
+ *  @param		array<string,mixed>	$b		Assignee
+ *  @return		int
+ */
+function openstreetmap_events_compare_name($a, $b)
+{
+	return strcmp((string) $a['name'], (string) $b['name']);
 }
 
 /**
@@ -486,13 +756,15 @@ function openstreetmap_events_period($period, $from = 0, $to = 0)
 }
 
 /**
- *  Return who items can be assigned to (active employees), grouped for a list of choices
+ *  Return who items can be assigned to: the active users of Dolibarr (employees) and the assignees of other modules,
+ *  grouped for a list of choices
  *
  *  @param		DoliDB		$db			Database handler
+ *  @param		array<string,array<string,mixed>>	$others	Assignees of other modules, per key
  *  @return		array<string,array<string,string>>		Name per key, per group
  *  @phan-suppress PhanPluginMoreSpecificActualReturnType
  */
-function openstreetmap_events_assign_choices($db)
+function openstreetmap_events_assign_choices($db, $others)
 {
 	global $langs;
 
@@ -509,43 +781,98 @@ function openstreetmap_events_assign_choices($db)
 		}
 		$db->free($resql);
 	}
+	foreach ($others as $key => $other) {
+		$groups[$other['group'] !== '' ? $other['group'] : $langs->transnoentitiesnoconv("Other")][$key] = $other['name'];
+	}
 	return $groups;
 }
 
 /**
- *  Assign events and interventions to an employee, each checked with the permissions of the user.
- *  An item that can not be assigned is reported, the others are assigned.
+ *  Assign items of the map of events to somebody: events of the agenda and interventions to a user of Dolibarr (here),
+ *  items of other modules to their assignees (hook assignEventsMapItems, see HOOKS.md). Each item is checked with the
+ *  permissions of the user; an item that can not be assigned is reported, the others are assigned.
  *
  *  @param		DoliDB		$db				Database handler
  *  @param		User		$user			User who assigns
  *  @param		string[]	$keys			Keys of the items
- *  @param		string		$assignee		Key of the employee ('user-<id>')
+ *  @param		string		$assignee		Key of the assignee ('user-<id>' or key of another module)
+ *  @param		HookManager	$hookmanager	Hook manager, with the context 'openstreetmapeventsmap'
  *  @return		array{assigned:string[],errors:string[]}
  */
-function openstreetmap_events_assign($db, $user, $keys, $assignee)
+function openstreetmap_events_assign($db, $user, $keys, $assignee, $hookmanager)
 {
 	global $langs;
 
 	$langs->loadLangs(array("agenda", "interventions", "openstreetmap@openstreetmap"));
 	$result = array('assigned' => array(), 'errors' => array());
-	$touser = new User($db);
-	if (!preg_match('/^user-([0-9]+)$/', (string) $assignee, $reg) || $touser->fetch((int) $reg[1]) <= 0 || (int) $touser->status != 1) {
+	$assignee = openstreetmap_events_clean_key($assignee, false);
+	if ($assignee === '') {
 		$result['errors'][] = $langs->transnoentitiesnoconv("OpenStreetMapAssignNoAssignee");
 		return $result;
 	}
+	$touser = null;
+	if (strpos($assignee, 'user-') === 0) {
+		$touser = new User($db);
+		// @phpstan-ignore argument.type (the PHPDoc of dol_substr() wrongly types $start as string in Dolibarr 18)
+		if ($touser->fetch((int) dol_substr($assignee, 5)) <= 0 || (int) $touser->status != 1) {
+			$result['errors'][] = $langs->transnoentitiesnoconv("OpenStreetMapAssignNoAssignee");
+			return $result;
+		}
+	}
+	$others = array();
 	foreach ($keys as $key) {
 		$itemkey = is_string($key) ? $key : '';
-		if (!preg_match('/^(event|intervention)-([0-9]+)$/', $itemkey, $reg)) {
-			continue;
+		if (preg_match('/^(event|intervention)-([0-9]+)$/', $itemkey, $reg)) {
+			if (!$touser) {
+				$result['errors'][] = $langs->transnoentitiesnoconv("OpenStreetMapAssignOnlyUsers", $itemkey);
+				continue;
+			}
+			$error = ($reg[1] == 'event' ? openstreetmap_events_assign_event($db, $user, (int) $reg[2], $touser) : openstreetmap_events_assign_intervention($db, $user, (int) $reg[2], $touser));
+			if ($error === '') {
+				$result['assigned'][] = $itemkey;
+			} else {
+				$result['errors'][] = $error;
+			}
+		} elseif (openstreetmap_events_clean_key($itemkey, true) !== '') {
+			$others[] = $itemkey;
 		}
-		$error = ($reg[1] == 'event' ? openstreetmap_events_assign_event($db, $user, (int) $reg[2], $touser) : openstreetmap_events_assign_intervention($db, $user, (int) $reg[2], $touser));
-		if ($error === '') {
-			$result['assigned'][] = $itemkey;
-		} else {
-			$result['errors'][] = $error;
+	}
+	if (count($others)) {
+		// Items of other modules: each module assigns its own items, with its own checks
+		$parameters = array('items' => $others, 'assignee' => $assignee);
+		$object = null;
+		$action = 'assign';
+		openstreetmap_events_hook_reset($hookmanager);
+		$reshook = $hookmanager->executeHooks('assignEventsMapItems', $parameters, $object, $action);
+		$done = (isset($hookmanager->resArray['assigned']) && is_array($hookmanager->resArray['assigned'])) ? array_values(array_intersect($others, $hookmanager->resArray['assigned'])) : array();
+		$result['assigned'] = array_merge($result['assigned'], $done);
+		if ($reshook < 0 || count($hookmanager->errors)) {
+			foreach ((array) $hookmanager->errors as $error) {
+				$result['errors'][] = openstreetmap_events_clean_text($error);
+			}
+			if (!count($hookmanager->errors) && $hookmanager->error) {
+				$result['errors'][] = openstreetmap_events_clean_text($hookmanager->error);
+			}
+		}
+		$notdone = array_diff($others, $done);
+		if (count($notdone) && !count($result['errors'])) {
+			$result['errors'][] = $langs->transnoentitiesnoconv("OpenStreetMapAssignNotDone", (string) count($notdone));
 		}
 	}
 	return $result;
+}
+
+/**
+ *  Empty the results of the hooks before a call (results of the modules are merged into resArray)
+ *
+ *  @param	HookManager	$hookmanager	Hook manager
+ *  @return	void
+ */
+function openstreetmap_events_hook_reset($hookmanager)
+{
+	$hookmanager->resArray = array();
+	$hookmanager->errors = array();
+	$hookmanager->error = '';
 }
 
 /**

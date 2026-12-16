@@ -5,6 +5,7 @@ This module provides OpenStreet Map integration into Dolibarr, without any Googl
 
 * Add a pictogram near all addresses. A click on it show address using Openstreetmap.
 * Add a view of location of all your third parties, contacts or members on Openstreetmap (menu entry "Map").
+* Hooks for other modules: show their own items and employees on the map of events and assign them from it (see HOOKS.md).
 * Addresses in the Netherlands are located with the PDOK Locatieserver (Dutch government service using the BAG, free, no key). Other countries use Nominatim (OpenStreetMap), at most 1 request per second as required by its usage policy.
 * Coordinates are stored in the database and searched again only when the address changes.
 * For Dutch addresses, enter postcode and house number on third party, contact or member forms: street and town are filled automatically. The request is done by the Dolibarr server, the browser of the user never contacts an external service.

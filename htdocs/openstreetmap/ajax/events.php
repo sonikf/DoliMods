@@ -16,7 +16,9 @@
 /**
  *       \file       htdocs/openstreetmap/ajax/events.php
  *       \ingroup    openstreetmap
- *       \brief      Map of events (maps_events.php): assign items to an employee (POST)
+ *       \brief      Map of events (maps_events.php):
+ *                   - assign (POST): assign items to an employee (events, interventions, items of other modules);
+ *                   - locate (GET): locate the address of an object of another module, given and signed by the page.
  */
 
 if (!defined('NOTOKENRENEWAL')) define('NOTOKENRENEWAL', '1');
@@ -42,6 +44,7 @@ if (! $res) die("Include of main fails");
  * @var Conf $conf
  * @var DoliDB $db
  * @var Translate $langs
+ * @var HookManager $hookmanager
  * @var User $user
  * @var Societe $mysoc
  */
@@ -72,16 +75,44 @@ if (!isModEnabled('openstreetmap') || !count(openstreetmap_events_allowed($user)
 	openstreetmap_events_answer(array('error' => 'FORBIDDEN'), 403);
 }
 $langs->loadLangs(array("openstreetmap@openstreetmap"));
+$hookmanager->initHooks(array('openstreetmapeventsmap'));
 
 if ($action == 'assign' && $_SERVER['REQUEST_METHOD'] == 'POST') {
 	$rawkeys = GETPOST('items', 'array:alphanohtml');
-	$keys = (is_array($rawkeys) ? array_slice(array_values($rawkeys), 0, OPENSTREETMAP_EVENTS_MAX) : array());
+	$keys = array();
+	foreach ((is_array($rawkeys) ? array_slice(array_values($rawkeys), 0, OPENSTREETMAP_EVENTS_MAX) : array()) as $raw) {
+		$key = openstreetmap_events_clean_key(is_string($raw) ? $raw : '', false);
+		if ($key !== '') {
+			$keys[] = $key;
+		}
+	}
 	$assignee = (string) GETPOST('assignee', 'alphanohtml');
 	if (!count($keys)) {
 		openstreetmap_events_answer(array('error' => 'NOTHING'));
 	}
-	$result = openstreetmap_events_assign($db, $user, $keys, $assignee);
+	$result = openstreetmap_events_assign($db, $user, $keys, $assignee, $hookmanager);
 	openstreetmap_events_answer($result);
+}
+
+if ($action == 'locate') {
+	if (session_status() == PHP_SESSION_ACTIVE) {
+		session_write_close();	// Do not block the other pages of the user while the service answers
+	}
+	$type = GETPOST('type', 'aZ09');
+	$id = GETPOSTINT('id');
+	$obj = (object) array(
+		'address' => GETPOST('address', 'alphanohtml'), 'zip' => GETPOST('zip', 'alphanohtml'), 'town' => GETPOST('town', 'alphanohtml'),
+		'country_code' => dol_strtoupper(GETPOST('country_code', 'aZ09')), 'country' => '',
+	);
+	if (!preg_match('/^[a-z][a-z0-9_]{0,15}$/', $type) || in_array($type, array('thirdparty', 'contact', 'member', 'user', 'company')) || $id <= 0
+		|| !hash_equals(openstreetmap_events_place_sign($type, $id, openstreetmap_address_key($obj)), GETPOST('sign', 'alphanohtml'))) {
+		openstreetmap_events_answer(array('error' => 'FORBIDDEN'), 403);
+	}
+	$point = openstreetmap_get_coordinates($db, $type, $id, $obj);
+	if (isset($point['lat'])) {
+		openstreetmap_events_answer(array('lat' => (float) $point['lat'], 'lon' => (float) $point['lon']));
+	}
+	openstreetmap_events_answer(array('error' => isset($point['error']) ? $point['error'] : 'SERVICE_UNAVAILABLE'));
 }
 
 openstreetmap_events_answer(array('error' => 'BAD_ACTION'), 400);

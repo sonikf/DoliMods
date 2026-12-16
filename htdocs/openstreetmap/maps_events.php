@@ -51,7 +51,18 @@ require_once DOL_DOCUMENT_ROOT.'/core/lib/date.lib.php';
 dol_include_once("/openstreetmap/lib/openstreetmap.lib.php");
 dol_include_once("/openstreetmap/lib/eventsmap.lib.php");
 
+/**
+ * @var Conf $conf
+ * @var DoliDB $db
+ * @var HookManager $hookmanager
+ * @var Societe $mysoc
+ * @var Translate $langs
+ * @var User $user
+ */
+
 $langs->loadLangs(array("agenda", "interventions", "companies", "openstreetmap@openstreetmap"));
+// Other modules add their items and assignees with the hook getEventsMapItems (see HOOKS.md)
+$hookmanager->initHooks(array('openstreetmapeventsmap'));
 
 $period = GETPOST('period', 'aZ09');
 if (!in_array($period, array('today', 'tomorrow', 'week', 'nextweek', 'custom'))) {
@@ -88,9 +99,12 @@ if ($show_interventions && in_array('intervention', $allowed)) {
  * View
  */
 
+// Items of the agenda and interventions, then of the other modules (with their assignees)
 $items = openstreetmap_events_items($db, $user, $from, $to, $search_users, $types);
-$items = openstreetmap_events_places($db, $user, $items);
-$assignees = openstreetmap_events_assignees($db, $items);
+$fromhooks = openstreetmap_events_hook_items($hookmanager, $from, $to, $search_users);
+$items = openstreetmap_events_places($db, $user, array_merge($items, $fromhooks['items']));
+usort($items, 'openstreetmap_events_compare');
+$assignees = openstreetmap_events_assignees($db, $items, $fromhooks['assignees']);
 $oneday = (($to - $from) <= 86400 + 3600);
 $canassign = false;
 foreach ($items as $item) {
@@ -153,7 +167,7 @@ foreach ($items as $i => $item) {
 	if (!$item['fullday'] && $item['end'] && $item['end'] > $item['start']) {
 		$when .= ' - '.dol_print_date($item['end'], (dol_print_date($item['end'], 'day', 'tzuserrel') == dol_print_date($item['start'], 'day', 'tzuserrel') ? 'hour' : 'dayhourtextshort'), 'tzuserrel');
 	}
-	$what = ($item['type'] == 'intervention' ? $item['ref'].($item['label'] !== '' ? ' - '.$item['label'] : '') : $item['label']);
+	$what = ($item['type'] == 'intervention' ? $item['ref'].($item['label'] !== '' ? ' - '.$item['label'] : '') : ($item['type'] == 'other' && $item['ref'] !== '' ? $item['ref'].($item['label'] !== '' ? ' - '.$item['label'] : '') : $item['label']));
 	$kind = ($item['type'] == 'intervention' ? $langs->trans($item['kind']) : $item['kind']);
 	$popup = '<span class="fa '.dol_escape_htmltag($item['icon']).' paddingright"></span><b>'.dol_escape_htmltag($when).'</b>';
 	$popup .= '<br>'.($item['url'] !== '' ? '<a href="'.dol_escape_htmltag($item['url']).'">'.dol_escape_htmltag($what).'</a>' : dol_escape_htmltag($what));
@@ -166,6 +180,9 @@ foreach ($items as $i => $item) {
 	if ($place['address'] !== '') {
 		$popup .= '<br><span class="opacitymedium">'.dol_escape_htmltag($place['address']).'</span>';
 	}
+	foreach ($item['lines'] as $line) {
+		$popup .= '<br>'.dol_escape_htmltag($line);
+	}
 	$names = openstreetmap_events_assignees_html($item['assignees'], $assignees);
 	$popup .= '<br>'.($names !== '' ? $names : '<span class="opacitymedium">'.$langs->trans("OpenStreetMapEventsNotAssigned").'</span>');
 	if ($place['state'] == 'ok') {
@@ -175,6 +192,10 @@ foreach ($items as $i => $item) {
 		}
 	}
 	$jsplace = array('mode' => $place['mode'], 'id' => $place['id'], 'lat' => $place['lat'], 'lon' => $place['lon'], 'state' => $place['state']);
+	if (isset($place['sign'], $place['fields'])) {
+		$jsplace['sign'] = $place['sign'];
+		$jsplace['fields'] = $place['fields'];
+	}
 	$data[] = array(
 		'key' => $item['key'], 'type' => $item['type'], 'icon' => $item['icon'], 'start' => $item['start'], 'day' => dol_print_date($item['start'], 'dayrfc', 'tzuserrel'),
 		'tag' => ($item['fullday'] ? '' : dol_print_date($item['start'], ($oneday ? 'hour' : '%a %H:%M'), 'tzuserrel')),
@@ -199,7 +220,11 @@ foreach ($items as $i => $item) {
 	$place = $item['place'];
 	print '<tr class="oddeven" data-key="'.dol_escape_htmltag($item['key']).'">';
 	print '<td class="nowraponall">'.dol_escape_htmltag($data[$i]['text']).'</td>';
-	print '<td class="center">'.img_picto($item['type'] == 'event' ? $langs->trans("Event") : $langs->trans("Intervention"), $item['type'] == 'event' ? 'action' : 'intervention').'</td>';
+	if ($item['type'] == 'event' || $item['type'] == 'intervention') {
+		print '<td class="center">'.img_picto($item['type'] == 'event' ? $langs->trans("Event") : $langs->trans("Intervention"), $item['type'] == 'event' ? 'action' : 'intervention').'</td>';
+	} else {
+		print '<td class="center"><span class="fa '.dol_escape_htmltag($item['icon']).'" title="'.dol_escape_htmltag($item['source']).'"></span></td>';
+	}
 	print '<td class="tdoverflowmax300">'.($item['url'] !== '' ? '<a href="'.dol_escape_htmltag($item['url']).'">'.dol_escape_htmltag($data[$i]['what']).'</a>' : dol_escape_htmltag($data[$i]['what'])).'</td>';
 	print '<td class="tdoverflowmax200">'.dol_escape_htmltag($place['name'] !== '' ? $place['name'] : $item['socname']).'</td>';
 	$names = openstreetmap_events_assignees_html($item['assignees'], $assignees);
@@ -251,7 +276,8 @@ $jsconf = array(
 	'items' => $data,
 	'assignees' => array_values($assignees),
 	'canassign' => $canassign ? 1 : 0,
-	'choices' => ($canassign ? openstreetmap_events_assign_choices($db) : array()),
+	'choices' => ($canassign ? openstreetmap_events_assign_choices($db, $fromhooks['assignees']) : array()),
+	'others' => array_values($fromhooks['assignees']),
 	'groupkm' => min(50, max(0.5, (float) getDolGlobalString('OPENSTREETMAP_EVENTS_GROUP_KM', '5'))),
 	'geocodeurl' => dol_buildpath('/openstreetmap/ajax/geocode.php', 1),
 	'eventsurl' => dol_buildpath('/openstreetmap/ajax/events.php', 1),
