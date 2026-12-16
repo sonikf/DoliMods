@@ -134,6 +134,22 @@ class modOpenStreetMap extends DolibarrModules
 			'user' => 0
 		);
 		$r++;
+		// Routes with several stops saved from the maps
+		$this->menu[$r] = array(
+			'fk_menu' => 'fk_mainmenu=companies,fk_leftmenu=openstreetmap_thirdparties',
+			'type' => 'left',
+			'titre' => 'OpenStreetMapRoutes',
+			'mainmenu' => 'companies',
+			'leftmenu' => 'openstreetmap_routes',
+			'url' => '/openstreetmap/routes.php',
+			'langs' => 'openstreetmap@openstreetmap',
+			'position' => 1001,
+			'enabled' => 'isModEnabled("openstreetmap") && isModEnabled("societe") && getDolGlobalString("OPENSTREETMAP_ENABLE_MAPS")',
+			'perms' => '$user->hasRight("societe", "lire")',
+			'target' => '',
+			'user' => 0
+		);
+		$r++;
 		$this->menu[$r] = array(
 			'fk_menu' => 'fk_mainmenu=companies,fk_leftmenu=contacts',
 			'type' => 'left',

@@ -42,6 +42,7 @@ require_once DOL_DOCUMENT_ROOT."/societe/class/societe.class.php";
 require_once DOL_DOCUMENT_ROOT."/contact/class/contact.class.php";
 dol_include_once("/openstreetmap/lib/openstreetmap.lib.php");
 dol_include_once("/openstreetmap/lib/routing.lib.php");
+dol_include_once("/openstreetmap/class/openstreetmaproute.class.php");
 
 $langs->loadLangs(array("openstreetmap@openstreetmap", "companies", "commercial", "categories", "members"));
 
@@ -72,6 +73,7 @@ $search_customer = GETPOST('search_customer', 'alpha');
 $search_supplier = GETPOST('search_supplier', 'alpha');
 $search_status = GETPOST('search_status', 'intcomma');
 $search_state = GETPOSTINT('search_state');
+$routeid = GETPOSTINT('route');	// Saved route to show in the panel
 $routeresume = (GETPOST('route', 'aZ09') == 'last');	// Show the last route of the browser at once (after "Add to the route" on a card)
 if ($search_status == '') {
 	$search_status = '1';
@@ -92,6 +94,15 @@ if ($mode == 'thirdparty') {
 	restrictedArea($user, 'adherent');
 } else {
 	accessforbidden('Bad value for mode param into url');
+}
+
+// Saved route asked in the URL: only when the user may see it
+$routedata = null;
+if ($routeid > 0) {
+	$savedroute = new OpenStreetMapRoute($db);
+	if ($savedroute->fetch($routeid) > 0 && $savedroute->canRead($user)) {
+		$routedata = openstreetmap_route_for_script($savedroute, $user);
+	}
 }
 
 $filters = array(
@@ -280,7 +291,7 @@ foreach ($errors as $err) {
 print '</ul>';
 
 $jsconf = array(
-	'route' => (openstreetmap_routes_enabled() ? array_merge(openstreetmap_route_jsconfig($db), array('resume' => ($routeresume ? 1 : 0))) : null),
+	'route' => (openstreetmap_routes_enabled() ? array_merge(openstreetmap_route_jsconfig($db, $routedata), array('resume' => ($routeresume ? 1 : 0))) : null),
 	'tools' => openstreetmap_maptools_txt(),
 	'markers' => $markers,
 	'pending' => $togeocode,
@@ -379,8 +390,10 @@ print '<script>
 			console.log("openstreetmap route: " + e.message);
 		}
 	}
-	/* First view (setup): city, municipality or country of the company, or all the markers */
-	if (cfg.view.mode !== "all" && cfg.view.bbox) {
+	/* First view (setup): city, municipality or country of the company, or all the markers; a saved route shows itself */
+	if (route && cfg.route.route) {
+		route.draw(true);
+	} else if (cfg.view.mode !== "all" && cfg.view.bbox) {
 		map.fitBounds([[cfg.view.bbox[0], cfg.view.bbox[1]], [cfg.view.bbox[2], cfg.view.bbox[3]]]);
 	} else if (cfg.view.mode !== "all") {
 		map.setView([cfg.view.lat, cfg.view.lon], cfg.view.zoom);

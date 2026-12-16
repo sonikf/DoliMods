@@ -106,7 +106,7 @@
 	}
 
 	function emptyState(defstart) {
-		return {stops: [], start: {type: defstart, label: "", lat: null, lon: null}, end: {type: "last", label: "", lat: null, lon: null}, result: null};
+		return {stops: [], start: {type: defstart, label: "", lat: null, lon: null}, end: {type: "last", label: "", lat: null, lon: null}, routeid: 0, label: "", shared: 0, canwrite: 1, result: null};
 	}
 
 	/* State kept in the browser */
@@ -122,6 +122,10 @@
 			state.stops = saved.stops.map(cleanStop).filter(function(s) { return s; });
 			state.start = cleanPlace(saved.start, ["company", "device", "address"], defstart);
 			state.end = cleanPlace(saved.end, ["last", "start", "address"], "last");
+			state.routeid = parseInt(saved.routeid, 10) || 0;
+			state.label = String(saved.label || "");
+			state.shared = saved.shared ? 1 : 0;
+			state.canwrite = saved.canwrite === 0 ? 0 : 1;
 			state.result = (saved.result && typeof saved.result === "object") ? saved.result : null;
 		}
 		return state;
@@ -133,6 +137,20 @@
 		} catch (e) {
 			/* No storage: the route lives only while the page is open */
 		}
+	}
+
+	/* State of a route saved in Dolibarr (see OpenStreetMapRoute::toArray()) */
+	function stateFromSaved(saved, defstart) {
+		var state = emptyState(defstart);
+		state.stops = (saved.stops || []).map(cleanStop).filter(function(s) { return s; });
+		state.start = cleanPlace(saved.start, ["company", "device", "address"], defstart);
+		state.end = cleanPlace(saved.end, ["last", "start", "address"], "last");
+		state.routeid = parseInt(saved.id, 10) || 0;
+		state.label = String(saved.label || "");
+		state.shared = saved.shared ? 1 : 0;
+		state.canwrite = saved.canwrite ? 1 : 0;
+		state.result = (saved.result && typeof saved.result === "object") ? saved.result : null;
+		return state;
 	}
 
 	function stopFromLink(a) {
@@ -193,11 +211,16 @@
 		this.visible = options.visible || null;
 		this.setPicking = options.setPicking || null;
 		this.picking = false;
-		/* The panel opens empty; the last route of the browser is offered ("Continue"), or shown at once with route=last */
+		/* The panel opens empty; the last route of the browser is offered ("Continue"), or shown at once with route=last.
+		 * A saved route is shown with route=id. */
 		var last = loadState(cfg.start);
 		this.last = last.stops.length ? last : null;
 		this.state = emptyState(cfg.start);
-		if (cfg.resume && this.last) {
+		if (cfg.route && typeof cfg.route === "object") {
+			this.state = stateFromSaved(cfg.route, cfg.start);
+			this.last = null;
+			storeState(this.state);
+		} else if (cfg.resume && this.last) {
 			this.state = this.last;
 			this.last = null;
 		}
@@ -228,7 +251,7 @@
 			});
 		}
 		this.render();
-		this.draw(!!cfg.resume && this.state.stops.length > 0);
+		this.draw(!!cfg.route || (!!cfg.resume && this.state.stops.length > 0));
 	}
 
 	/* Keep the route in the browser; an empty route does not replace the last one (it stays offered) */
@@ -249,6 +272,24 @@
 			/* Ignore */
 		}
 		this.changed();
+	};
+
+	/* Delete the saved route shown in the panel (author or administrator), then empty the panel */
+	Route.prototype.remove = function() {
+		var self = this, txt = this.txt, id = this.state.routeid;
+		if (!id || !this.state.canwrite || !window.confirm(txt.confirmdelete.replace("__NAME__", this.state.label))) {
+			return;
+		}
+		this.setBusy(true);
+		this.request("POST", {action: "delete", id: id}, function(data) {
+			self.setBusy(false);
+			if (data.error) {
+				self.say(data.message || txt.unavailable, "error");
+				return;
+			}
+			self.clear();
+			self.say(txt.deleted);
+		});
 	};
 
 	Route.prototype.add = function(stop) {
@@ -640,7 +681,7 @@
 
 	/* GPX file of the route: places as route points, and the line when computed */
 	Route.prototype.gpx = function() {
-		var state = this.state, result = state.result, name = this.txt.route;
+		var state = this.state, result = state.result, name = state.label || this.txt.route;
 		var out = '<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Dolibarr OpenStreetMap" xmlns="http://www.topografix.com/GPX/1/1">\n';
 		out += "<metadata><name>" + xml(name) + "</name></metadata>\n";
 		state.stops.forEach(function(s) {
@@ -677,6 +718,77 @@
 			URL.revokeObjectURL(a.href);
 			a.remove();
 		}, 1000);
+	};
+
+	/* ---------- Saved routes ---------- */
+
+	Route.prototype.payload = function() {
+		var state = this.state, result = state.result;
+		var legs = result ? result.legs : [];
+		var first = (result && result.start) ? 0 : -1;	/* Leg ending at the stop i: legs[i + first] */
+		return JSON.stringify({
+			label: state.label,
+			shared: state.shared,
+			start: {type: state.start.type, label: state.start.type === "address" ? state.start.label : (result && result.start ? result.start.label : ""), lat: result && result.start ? result.start.lat : state.start.lat, lon: result && result.start ? result.start.lon : state.start.lon},
+			end: {type: state.end.type, label: state.end.label, lat: state.end.lat, lon: state.end.lon},
+			stops: state.stops.map(function(s, i) {
+				var leg = legs[i + first];
+				return {type: s.type, id: s.id, name: s.name, address: s.address, lat: s.lat, lon: s.lon, leg_distance: leg ? leg.distance : null, leg_duration: leg ? leg.duration : null};
+			}),
+			distance: result ? result.distance : null,
+			duration: result ? result.duration : null,
+			geometry: result ? result.geometry : ""
+		});
+	};
+
+	Route.prototype.store = function(asnew, computed) {
+		var self = this, txt = this.txt;
+		if (!this.state.label.trim()) {
+			this.say(txt.needlabel, "error");
+			var input = this.panel.querySelector(".osm-route-label");
+			if (input) {
+				input.focus();
+			}
+			return;
+		}
+		if (!computed && !this.state.result && this.cfg.routing) {
+			/* Saved with its line and times when the routing service answers */
+			this.compute(function() { self.store(asnew, true); });
+			return;
+		}
+		var id = (asnew || !this.state.canwrite) ? 0 : this.state.routeid;
+		this.setBusy(true);
+		this.request("POST", {action: "save", id: id, data: this.payload()}, function(data) {
+			self.setBusy(false);
+			if (data.error || !data.id) {
+				self.say(data.message || txt.unavailable, "error");
+				return;
+			}
+			self.state.routeid = data.id;
+			self.state.canwrite = 1;
+			self.save();
+			self.message = txt.saved;
+			self.messagecss = "";
+			self.render();
+		});
+	};
+
+	Route.prototype.load = function(id) {
+		var self = this;
+		this.setBusy(true);
+		this.request("GET", {action: "load", id: id}, function(data) {
+			self.setBusy(false);
+			if (data.error || !data.route) {
+				self.say(data.message || self.txt.unavailable, "error");
+				return;
+			}
+			self.state = stateFromSaved(data.route, self.cfg.start);
+			self.parts = [];
+			self.message = "";
+			self.save();
+			self.render();
+			self.draw(true);
+		});
 	};
 
 	/* ---------- Search of stops: third parties, contacts, members and addresses ---------- */
@@ -1051,7 +1163,7 @@
 		title.title = open ? txt.fold : txt.unfold;
 		title.setAttribute("aria-expanded", open ? "true" : "false");
 		title.appendChild(el("span", "fa fa-route paddingright"));
-		title.appendChild(el("span", "osm-route-title-text", txt.route));
+		title.appendChild(el("span", "osm-route-title-text", txt.route + (state.label ? ": " + state.label : "")));
 		if (stops.length) {
 			var summary = [open ? txt.stops.replace("__N__", stops.length) : String(stops.length)];
 			if (result && open) {
@@ -1124,7 +1236,7 @@
 			body.appendChild(el("div", "osm-route-hint opacitymedium", txt.hint));
 			if (this.last) {
 				var cont = el("div", "osm-route-continue");
-				cont.appendChild(this.button(txt.continuelast.replace("__NAME__", txt.stops.replace("__N__", this.last.stops.length)), "", function() {
+				cont.appendChild(this.button(txt.continuelast.replace("__NAME__", this.last.label || txt.stops.replace("__N__", this.last.stops.length)), "", function() {
 					self.state = self.last;
 					self.last = null;
 					self.parts = [];
@@ -1134,9 +1246,11 @@
 				}, "osm-route-link", "fa-history"));
 				body.appendChild(cont);
 			}
+			body.appendChild(this.renderLoad());
 		} else {
 			body.appendChild(this.renderStops());
 			body.appendChild(this.renderActions());
+			body.appendChild(this.renderSave());
 		}
 		body.appendChild(el("div", "osm-route-message small" + (this.messagecss === "error" ? " error" : " opacitymedium"), this.message));
 		if (this.parts.length > 1) {
@@ -1243,7 +1357,7 @@
 
 	/* Actions: show and order with the routing server, open in a planner (list), other actions (list) */
 	Route.prototype.renderActions = function() {
-		var self = this, txt = this.txt, cfg = this.cfg;
+		var self = this, txt = this.txt, cfg = this.cfg, state = this.state;
 		var actions = el("div", "osm-route-actions");
 		if (cfg.routing) {
 			actions.appendChild(this.button(txt.show, "", function() { self.compute(); }, "osm-btn osm-btn-primary osm-route-show", "fa-draw-polygon"));
@@ -1258,9 +1372,78 @@
 		}
 		actions.appendChild(this.menu("", "fa-ellipsis-h", [
 			{label: txt.gpx, icon: "fa-download", css: "osm-route-gpx", onclick: function() { self.gpx(); }},
-			{label: txt.clear, icon: "fa-eraser", css: "osm-route-clear", onclick: function() { self.clear(); }}
+			state.routeid ? {label: txt.card, icon: "fa-print", css: "osm-route-card", href: cfg.routesurl + "?id=" + state.routeid} : null,
+			state.routeid ? {label: txt.saveas, icon: "fa-copy", css: "osm-route-saveas", onclick: function() { self.store(true); }} : null,
+			{label: txt.clear, icon: "fa-eraser", css: "osm-route-clear", onclick: function() { self.clear(); }},
+			(state.routeid && state.canwrite) ? {label: txt.deleteroute, icon: "fa-trash-alt", css: "osm-route-delete", onclick: function() { self.remove(); }} : null
 		], "osm-route-more"));
 		return actions;
+	};
+
+	Route.prototype.renderSave = function() {
+		var self = this, txt = this.txt, state = this.state;
+		var box = el("div", "osm-route-save");
+		var input = el("input", "flat osm-route-label");
+		input.type = "text";
+		input.maxLength = 255;
+		input.placeholder = txt.label;
+		input.setAttribute("aria-label", txt.label);
+		input.value = state.label;
+		input.addEventListener("input", function() {
+			state.label = input.value;
+			self.save();
+		});
+		var row = el("div", "osm-route-saverow");
+		row.appendChild(input);
+		row.appendChild(this.button(state.routeid && state.canwrite ? txt.update : txt.save, "", function() { self.store(false); }, "osm-btn osm-route-savebtn", "fa-save"));
+		box.appendChild(row);
+		var lab = el("label", "osm-route-shared small");
+		var cb = el("input");
+		cb.type = "checkbox";
+		cb.checked = !!state.shared;
+		cb.addEventListener("change", function() {
+			state.shared = cb.checked ? 1 : 0;
+			self.save();
+		});
+		lab.appendChild(cb);
+		lab.appendChild(document.createTextNode(" " + txt.shared));
+		box.appendChild(lab);
+		box.appendChild(this.renderLoad());
+		return box;
+	};
+
+	/* List of the saved routes (loaded when opened) and link to all routes */
+	Route.prototype.renderLoad = function() {
+		var self = this, txt = this.txt, cfg = this.cfg;
+		var load = el("div", "osm-route-load");
+		var sel = el("select", "flat");
+		var first = el("option", "", txt.savedroutes);
+		first.value = "";
+		sel.appendChild(first);
+		var loaded = false;
+		sel.addEventListener("focus", function() {
+			if (loaded) {
+				return;
+			}
+			loaded = true;
+			self.request("GET", {action: "list"}, function(data) {
+				(data.routes || []).forEach(function(r) {
+					var op = el("option", "", r.label + " (" + txt.stops.replace("__N__", r.nbstops) + (r.mine ? "" : " - " + r.author) + ")");
+					op.value = r.id;
+					sel.appendChild(op);
+				});
+			});
+		});
+		sel.addEventListener("change", function() {
+			if (sel.value) {
+				self.load(sel.value);
+			}
+		});
+		load.appendChild(sel);
+		var all = el("a", "osm-route-link osm-route-all", txt.allroutes);
+		all.href = cfg.routesurl;
+		load.appendChild(all);
+		return load;
 	};
 
 	/* Stops of the markers shown (legend and visible part of the map) that are not in the route yet */

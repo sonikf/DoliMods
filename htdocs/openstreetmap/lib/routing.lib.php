@@ -16,7 +16,7 @@
 /**
  *	\file			htdocs/openstreetmap/lib/routing.lib.php
  *  \ingroup		openstreetmap
- *  \brief			Routes with several stops: routing server (OSRM), order of the stops, search of places
+ *  \brief			Routes with several stops: routing server (OSRM), order of the stops, search of places, saved routes
  *
  *  The routing server is called by Dolibarr, never by the browser: answers are cached, and requests to the public
  *  server are paced (https://fossgis.de/arbeitsgruppen/osm-server/nutzungsbedingungen/).
@@ -497,4 +497,383 @@ function openstreetmap_route_object_search($db, $user, $q)
 		$db->free($resql);
 	}
 	return $items;
+}
+
+/**
+ *  Decode a line in the format "encoded polyline" (precision 5) of OSRM
+ *
+ *  @param		string		$encoded	Encoded line
+ *  @return		array<int,array{0:float,1:float}>		Points (latitude, longitude)
+ */
+function openstreetmap_polyline_decode($encoded)
+{
+	$points = array();
+	$len = dol_strlen((string) $encoded);
+	$index = 0;
+	$lat = 0;
+	$lon = 0;
+	while ($index < $len) {
+		foreach (array('lat', 'lon') as $axis) {
+			$shift = 0;
+			$result = 0;
+			do {
+				if ($index >= $len) {
+					return $points;
+				}
+				$b = ord($encoded[$index++]) - 63;
+				$result |= ($b & 0x1f) << $shift;
+				$shift += 5;
+			} while ($b >= 0x20);
+			$delta = (($result & 1) ? ~($result >> 1) : ($result >> 1));
+			if ($axis == 'lat') {
+				$lat += $delta;
+			} else {
+				$lon += $delta;
+			}
+		}
+		$points[] = array($lat / 1e5, $lon / 1e5);
+	}
+	return $points;
+}
+
+/**
+ *  Return a distance for people (km with 1 decimal, or m)
+ *
+ *  @param		?float		$meters		Distance in meters
+ *  @return		string
+ */
+function openstreetmap_format_distance($meters)
+{
+	if ($meters === null || $meters === '') {
+		return '';
+	}
+	return ($meters < 1000 ? round((float) $meters).' m' : price(round($meters / 1000, 1), 0, '', 1, 1, 1).' km');
+}
+
+/**
+ *  Return a duration for people (hours and minutes)
+ *
+ *  @param		?float		$seconds	Duration in seconds
+ *  @return		string
+ */
+function openstreetmap_format_duration($seconds)
+{
+	if ($seconds === null || $seconds === '') {
+		return '';
+	}
+	$minutes = (int) round($seconds / 60);
+	return ($minutes >= 60 ? floor($minutes / 60).' h '.sprintf('%02d', $minutes % 60) : $minutes.' min');
+}
+
+/**
+ *  Escape a text for XML
+ *
+ *  @param		mixed		$value		Text
+ *  @return		string
+ */
+function openstreetmap_xml($value)
+{
+	$value = is_scalar($value) ? (string) $value : '';
+	return function_exists('dol_escape_xml') ? dol_escape_xml($value) : htmlspecialchars($value, ENT_XML1 | ENT_QUOTES, 'UTF-8');
+}
+
+/**
+ *  Return the GPX file of a route: the places as route points, and the line of the route as track when known
+ *
+ *  @param		OpenStreetMapRoute	$route		Route with its stops
+ *  @return		string						GPX (XML)
+ */
+function openstreetmap_route_gpx($route)
+{
+	$out = '<?xml version="1.0" encoding="UTF-8"?>'."\n";
+	$out .= '<gpx version="1.1" creator="Dolibarr OpenStreetMap" xmlns="http://www.topografix.com/GPX/1/1">'."\n";
+	$out .= '<metadata><name>'.openstreetmap_xml($route->label).'</name></metadata>'."\n";
+	$places = array();
+	if ($route->start_lat !== null && $route->start_lat !== '' && $route->start_lon !== null && $route->start_lon !== '') {
+		$places[] = array((float) $route->start_lat, (float) $route->start_lon, (string) $route->start_label, '');
+	}
+	foreach ($route->lines as $line) {
+		$places[] = array((float) $line->latitude, (float) $line->longitude, (string) $line->label, (string) $line->address);
+	}
+	if ($route->end_type == 'start' && count($places) && $route->start_lat !== null && $route->start_lat !== '') {
+		$places[] = $places[0];
+	} elseif ($route->end_type == 'address' && $route->end_lat !== null && $route->end_lat !== '' && $route->end_lon !== null && $route->end_lon !== '') {
+		$places[] = array((float) $route->end_lat, (float) $route->end_lon, (string) $route->end_label, '');
+	}
+	foreach ($route->lines as $line) {
+		$out .= '<wpt lat="'.sprintf('%.6F', $line->latitude).'" lon="'.sprintf('%.6F', $line->longitude).'"><name>'.openstreetmap_xml($line->label).'</name>'.($line->address ? '<desc>'.openstreetmap_xml($line->address).'</desc>' : '').'</wpt>'."\n";
+	}
+	$out .= '<rte><name>'.openstreetmap_xml($route->label).'</name>'."\n";
+	foreach ($places as $place) {
+		$out .= '<rtept lat="'.sprintf('%.6F', $place[0]).'" lon="'.sprintf('%.6F', $place[1]).'"><name>'.openstreetmap_xml($place[2]).'</name>'.($place[3] ? '<desc>'.openstreetmap_xml($place[3]).'</desc>' : '').'</rtept>'."\n";
+	}
+	$out .= '</rte>'."\n";
+	$line = openstreetmap_polyline_decode((string) $route->geometry);
+	if (count($line)) {
+		$out .= '<trk><name>'.openstreetmap_xml($route->label).'</name><trkseg>'."\n";
+		foreach ($line as $point) {
+			$out .= '<trkpt lat="'.sprintf('%.5F', $point[0]).'" lon="'.sprintf('%.5F', $point[1]).'"/>'."\n";
+		}
+		$out .= '</trkseg></trk>'."\n";
+	}
+	$out .= '</gpx>'."\n";
+	return $out;
+}
+
+/**
+ *  Return a number of a route sent by the browser, or null
+ *
+ *  @param		mixed		$value		Value
+ *  @param		float		$min		Min value
+ *  @param		float		$max		Max value
+ *  @return		?float
+ */
+function openstreetmap_route_number($value, $min, $max)
+{
+	if ($value === null || $value === '' || !is_numeric($value)) {
+		return null;
+	}
+	$value = (float) $value;
+	return ($value < $min || $value > $max) ? null : $value;
+}
+
+/**
+ *  Return a text of a route sent by the browser (one line, at most 255 characters)
+ *
+ *  @param		mixed		$value		Value
+ *  @return		string
+ */
+function openstreetmap_route_text($value)
+{
+	if (!is_scalar($value)) {
+		return '';
+	}
+	return dol_trunc(trim(preg_replace('/\s+/u', ' ', dol_string_nohtmltag((string) $value, 0))), 255, 'right', 'UTF-8', 1);
+}
+
+/**
+ *  Fill a route with the data sent by the browser (Route.prototype.payload in js/osmroute.js), checked
+ *
+ *  @param		OpenStreetMapRoute	$route		Route to fill
+ *  @param		mixed				$data		Decoded data
+ *  @return		string							'' if OK, error code if KO
+ */
+function openstreetmap_route_from_data($route, $data)
+{
+	global $db;
+
+	if (!is_array($data) || !isset($data['stops']) || !is_array($data['stops'])) {
+		return 'BAD_DATA';
+	}
+	$route->label = openstreetmap_route_text(isset($data['label']) ? $data['label'] : '');
+	if ($route->label === '') {
+		return 'NEED_LABEL';
+	}
+	$route->shared = empty($data['shared']) ? 0 : 1;
+	foreach (array('start' => array('company', 'device', 'address'), 'end' => array('last', 'start', 'address')) as $which => $types) {
+		$place = (isset($data[$which]) && is_array($data[$which])) ? $data[$which] : array();
+		$type = (isset($place['type']) && in_array($place['type'], $types, true)) ? $place['type'] : $types[0];
+		$route->{$which.'_type'} = $type;
+		$route->{$which.'_label'} = openstreetmap_route_text(isset($place['label']) ? $place['label'] : '');
+		$lat = openstreetmap_route_number(isset($place['lat']) ? $place['lat'] : null, -90, 90);
+		$lon = openstreetmap_route_number(isset($place['lon']) ? $place['lon'] : null, -180, 180);
+		$route->{$which.'_lat'} = ($lat === null || $lon === null) ? null : $lat;
+		$route->{$which.'_lon'} = ($lat === null || $lon === null) ? null : $lon;
+	}
+	if (!count($data['stops']) || count($data['stops']) > OPENSTREETMAP_ROUTE_MAX_PLACES) {
+		return 'BAD_DATA';
+	}
+	$route->lines = array();
+	foreach ($data['stops'] as $stop) {
+		if (!is_array($stop)) {
+			return 'BAD_DATA';
+		}
+		$line = new OpenStreetMapRouteLine($db);
+		$line->type_object = (isset($stop['type']) && in_array($stop['type'], array('thirdparty', 'contact', 'member', 'address'), true)) ? $stop['type'] : 'address';
+		$line->fk_object = ($line->type_object != 'address' && !empty($stop['id'])) ? (int) $stop['id'] : null;
+		if ($line->type_object != 'address' && !$line->fk_object) {
+			$line->type_object = 'address';
+		}
+		$line->label = openstreetmap_route_text(isset($stop['name']) ? $stop['name'] : '');
+		$line->address = openstreetmap_route_text(isset($stop['address']) ? $stop['address'] : '');
+		$lat = openstreetmap_route_number(isset($stop['lat']) ? $stop['lat'] : null, -90, 90);
+		$lon = openstreetmap_route_number(isset($stop['lon']) ? $stop['lon'] : null, -180, 180);
+		if ($lat === null || $lon === null) {
+			return 'BAD_DATA';
+		}
+		$line->latitude = $lat;
+		$line->longitude = $lon;
+		$line->leg_distance = openstreetmap_route_number(isset($stop['leg_distance']) ? $stop['leg_distance'] : null, 0, 1e8);
+		$line->leg_duration = openstreetmap_route_number(isset($stop['leg_duration']) ? $stop['leg_duration'] : null, 0, 1e8);
+		$route->lines[] = $line;
+	}
+	$route->distance = openstreetmap_route_number(isset($data['distance']) ? $data['distance'] : null, 0, 1e8);
+	$route->duration = openstreetmap_route_number(isset($data['duration']) ? $data['duration'] : null, 0, 1e8);
+	// Encoded polyline: only the characters of the format
+	$geometry = (isset($data['geometry']) && is_string($data['geometry'])) ? $data['geometry'] : '';
+	$route->geometry = (dol_strlen($geometry) <= 2000000 && preg_match('/^[\x3f-\x7e]*$/', $geometry)) ? $geometry : '';
+	return '';
+}
+
+/**
+ *  Return a saved route as given to the script of the map, with its computed line when known
+ *
+ *  @param		OpenStreetMapRoute	$route		Route with its stops
+ *  @param		User				$user		User
+ *  @return		array<string,mixed>
+ */
+function openstreetmap_route_for_script($route, $user)
+{
+	$data = $route->toArray();
+	$data['canwrite'] = $route->canWrite($user) ? 1 : 0;
+	$data['result'] = null;
+	if ($route->distance !== null && $route->distance !== '') {
+		$start = null;
+		if ($route->start_lat !== null && $route->start_lat !== '' && $route->start_lon !== null && $route->start_lon !== '') {
+			$start = array('lat' => (float) $route->start_lat, 'lon' => (float) $route->start_lon, 'label' => (string) $route->start_label);
+		}
+		$end = null;
+		if ($route->end_type == 'start') {
+			$end = $start;
+		} elseif ($route->end_type == 'address' && $route->end_lat !== null && $route->end_lat !== '' && $route->end_lon !== null && $route->end_lon !== '') {
+			$end = array('lat' => (float) $route->end_lat, 'lon' => (float) $route->end_lon, 'label' => (string) $route->end_label);
+		}
+		$legs = array();
+		$sumdistance = 0;
+		$sumduration = 0;
+		foreach ($route->lines as $i => $line) {
+			if ($i == 0 && !$start) {
+				continue;	// Without start, the route starts at the first stop
+			}
+			$legs[] = array('distance' => (float) $line->leg_distance, 'duration' => (float) $line->leg_duration);
+			$sumdistance += (float) $line->leg_distance;
+			$sumduration += (float) $line->leg_duration;
+		}
+		if ($end) {
+			$legs[] = array('distance' => max(0, (float) $route->distance - $sumdistance), 'duration' => max(0, (float) $route->duration - $sumduration));
+		}
+		$data['result'] = array(
+			'distance' => (float) $route->distance,
+			'duration' => (float) $route->duration,
+			'legs' => $legs,
+			'geometry' => (string) $route->geometry,
+			'approximate' => 0,
+			'start' => $start,
+			'end' => $end,
+		);
+	}
+	return $data;
+}
+
+/**
+ *  Return the start or the finish of a saved route for people
+ *
+ *  @param		OpenStreetMapRoute	$route		Route
+ *  @param		string				$which		'start' or 'end'
+ *  @return		string
+ */
+function openstreetmap_route_place_label($route, $which)
+{
+	global $langs;
+
+	$langs->load("openstreetmap@openstreetmap");
+	$type = ($which == 'start' ? (string) $route->start_type : (string) $route->end_type);
+	$label = ($which == 'start' ? (string) $route->start_label : (string) $route->end_label);
+	if ($type == 'company') {
+		return $langs->transnoentitiesnoconv("OpenStreetMapDirectionsFromCompany").($label !== '' ? ' ('.$label.')' : '');
+	}
+	if ($type == 'device') {
+		return $langs->transnoentitiesnoconv("OpenStreetMapRouteStartDevice");
+	}
+	if ($type == 'start') {
+		return $langs->transnoentitiesnoconv("OpenStreetMapRouteRoundTrip");
+	}
+	if ($type == 'last') {
+		return $langs->transnoentitiesnoconv("OpenStreetMapRouteEndLast");
+	}
+	return $label;
+}
+
+/**
+ *  Return the HTML of the name of a stop, with a link to the card of its object (all values escaped)
+ *
+ *  @param		OpenStreetMapRouteLine	$line	Stop
+ *  @return		string						HTML
+ */
+function openstreetmap_route_stop_link($line)
+{
+	$urls = array(
+		'thirdparty' => array(DOL_URL_ROOT.'/societe/card.php?socid=', 'company'),
+		'contact' => array(DOL_URL_ROOT.'/contact/card.php?id=', 'contact'),
+		'member' => array(DOL_URL_ROOT.'/adherents/card.php?rowid=', 'member'),
+	);
+	$type = (string) $line->type_object;
+	if (isset($urls[$type]) && $line->fk_object > 0) {
+		return '<a href="'.dol_escape_htmltag($urls[$type][0].((int) $line->fk_object)).'">'.img_picto('', $urls[$type][1], 'class="pictofixedwidth"').dol_escape_htmltag((string) $line->label).'</a>';
+	}
+	return img_picto('', 'fa-map-marker-alt', 'class="pictofixedwidth"').dol_escape_htmltag((string) $line->label);
+}
+
+/**
+ *  Return the phone numbers of the objects of the stops of a route (one request per kind of object)
+ *
+ *  @param		DoliDB				$db			Database handler
+ *  @param		OpenStreetMapRoute	$route		Route with its stops
+ *  @return		array<string,string>			Phone per stop key ('thirdparty-12', ...)
+ *  @phan-suppress PhanPluginMoreSpecificActualReturnType
+ */
+function openstreetmap_route_phones($db, $route)
+{
+	global $user;
+
+	// A shared route may have stops the user can not see: phones only of the kinds of objects the user can read
+	$ids = array();
+	if ($user->hasRight('societe', 'lire')) {
+		$ids['thirdparty'] = array();
+	}
+	if ($user->hasRight('societe', 'contact', 'lire')) {
+		$ids['contact'] = array();
+	}
+	if ($user->hasRight('adherent', 'lire')) {
+		$ids['member'] = array();
+	}
+	foreach ($route->lines as $line) {
+		if (isset($ids[$line->type_object]) && $line->fk_object > 0) {
+			$ids[$line->type_object][] = (int) $line->fk_object;
+		}
+	}
+	$phones = array();
+	foreach ($ids as $type => $list) {
+		if (!count($list)) {
+			continue;
+		}
+		if ($type == 'thirdparty') {
+			$sql = "SELECT t.rowid, t.phone FROM ".$db->prefix()."societe as t";
+		} elseif ($type == 'contact') {
+			$sql = "SELECT t.rowid, t.phone_mobile, t.phone FROM ".$db->prefix()."socpeople as t";
+		} else {
+			$sql = "SELECT t.rowid, t.phone_mobile, t.phone FROM ".$db->prefix()."adherent as t";
+		}
+		$sql .= " WHERE t.rowid IN (".$db->sanitize(implode(',', $list)).")";
+		$sql .= " AND t.entity IN (".getEntity($type == 'thirdparty' ? 'societe' : ($type == 'contact' ? 'contact' : 'adherent')).")";
+		if ($type == 'contact') {
+			$sql .= " AND (t.priv = 0 OR t.fk_user_creat = ".((int) $user->id).")";
+		}
+		// Same restriction as the lists: without permission to see all third parties, only those of the user
+		if ($type != 'member' && !$user->hasRight('societe', 'client', 'voir')) {
+			$field = ($type == 'thirdparty' ? 't.rowid' : 't.fk_soc');
+			$sql .= " AND ".$field." IN (SELECT sc.fk_soc FROM ".$db->prefix()."societe_commerciaux as sc WHERE sc.fk_user = ".((int) $user->id).")";
+		}
+		$resql = $db->query($sql);
+		if (!$resql) {
+			dol_syslog("openstreetmap_route_phones: ".$db->lasterror(), LOG_ERR);
+			continue;
+		}
+		while ($obj = $db->fetch_object($resql)) {
+			$phone = !empty($obj->phone_mobile) ? $obj->phone_mobile : (string) $obj->phone;
+			$phones[$type.'-'.((int) $obj->rowid)] = (string) $phone;
+		}
+		$db->free($resql);
+	}
+	return $phones;
 }

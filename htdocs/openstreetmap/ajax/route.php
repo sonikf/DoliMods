@@ -17,7 +17,7 @@
  *       \file       htdocs/openstreetmap/ajax/route.php
  *       \ingroup    openstreetmap
  *       \brief      Routes with several stops (js/osmroute.js): search of stops (GET), line of the route and best
- *                   order of the stops from the routing server (POST)
+ *                   order of the stops from the routing server (POST), saved routes (list, load, save, delete)
  */
 
 if (!defined('NOTOKENRENEWAL')) define('NOTOKENRENEWAL', '1');
@@ -49,6 +49,7 @@ if (! $res) die("Include of main fails");
 
 dol_include_once("/openstreetmap/lib/openstreetmap.lib.php");
 dol_include_once("/openstreetmap/lib/routing.lib.php");
+dol_include_once("/openstreetmap/class/openstreetmaproute.class.php");
 
 top_httphead('application/json');
 
@@ -67,6 +68,7 @@ function openstreetmap_route_answer($data, $httpcode = 200)
 }
 
 $action = GETPOST('action', 'aZ09');
+$id = GETPOSTINT('id');
 
 // Security check: users who can see one of the maps
 if (!isModEnabled('openstreetmap') || !openstreetmap_routes_enabled()) {
@@ -145,6 +147,63 @@ if ($action == 'compute' || $action == 'optimize') {
 		'approximate' => $matrix['approximate'],
 		'route' => is_array($route) ? $route : array('error' => $route),
 	));
+}
+
+/*
+ * Saved routes (change and delete: author or administrator)
+ */
+
+if ($action == 'list') {
+	$route = new OpenStreetMapRoute($db);
+	$routes = $route->fetchAllForUser($user);
+	if (!is_array($routes)) {
+		openstreetmap_route_answer(array('error' => 'TABLES'));
+	}
+	$list = array();
+	foreach ($routes as $r) {
+		$list[] = array('id' => $r['id'], 'label' => $r['label'], 'nbstops' => $r['nbstops'], 'author' => $r['author'], 'mine' => ($r['fk_user_creat'] == $user->id ? 1 : 0));
+	}
+	openstreetmap_route_answer(array('routes' => $list));
+}
+
+if ($action == 'load') {
+	$route = new OpenStreetMapRoute($db);
+	if ($id <= 0 || $route->fetch($id) <= 0 || !$route->canRead($user)) {
+		openstreetmap_route_answer(array('error' => 'NOT_FOUND'));
+	}
+	openstreetmap_route_answer(array('route' => openstreetmap_route_for_script($route, $user)));
+}
+
+if ($action == 'save') {
+	$data = json_decode(GETPOST('data', 'restricthtml'), true);
+	$route = new OpenStreetMapRoute($db);
+	if ($id > 0) {
+		if ($route->fetch($id) <= 0 || !$route->canWrite($user)) {
+			openstreetmap_route_answer(array('error' => 'NOT_FOUND'));
+		}
+	}
+	$error = openstreetmap_route_from_data($route, $data);
+	if ($error) {
+		openstreetmap_route_answer(array('error' => $error));
+	}
+	$result = ($id > 0 ? $route->update($user) : $route->create($user));
+	if ($result <= 0) {
+		dol_syslog("openstreetmap ajax/route.php save: ".$route->error, LOG_ERR);
+		openstreetmap_route_answer(array('error' => 'TABLES'));
+	}
+	openstreetmap_route_answer(array('id' => (int) $route->id));
+}
+
+if ($action == 'delete') {
+	$route = new OpenStreetMapRoute($db);
+	if ($id <= 0 || $route->fetch($id) <= 0 || !$route->canWrite($user)) {
+		openstreetmap_route_answer(array('error' => 'NOT_FOUND'));
+	}
+	if ($route->delete($user) <= 0) {
+		dol_syslog("openstreetmap ajax/route.php delete: ".$route->error, LOG_ERR);
+		openstreetmap_route_answer(array('error' => 'TABLES'));
+	}
+	openstreetmap_route_answer(array('deleted' => (int) $id));
 }
 
 openstreetmap_route_answer(array('error' => 'BAD_ACTION'), 400);

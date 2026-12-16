@@ -1750,9 +1750,10 @@ function openstreetmap_route_add_link($mode, $id, $name, $lat, $lon, $address = 
  *  Return the settings of the routes for js/osmroute.js
  *
  *  @param		DoliDB		$db			Database handler
+ *  @param		?array<string,mixed>	$route	Saved route to show (openstreetmap_route_for_script()), or null
  *  @return		array<string,mixed>		Settings
  */
-function openstreetmap_route_jsconfig($db)
+function openstreetmap_route_jsconfig($db, $route = null)
 {
 	global $conf, $langs;
 
@@ -1785,6 +1786,11 @@ function openstreetmap_route_jsconfig($db)
 		'needstops' => 'OpenStreetMapRouteNeedStops', 'unavailable' => 'OpenStreetMapRouteUnavailable', 'toomany' => 'OpenStreetMapRouteTooMany',
 		'fold' => 'OpenStreetMapRouteFold', 'unfold' => 'OpenStreetMapRouteUnfold', 'openinmenu' => 'OpenStreetMapRouteOpenInMenu',
 		'gpx' => 'OpenStreetMapRouteGpx', 'navigate' => 'OpenStreetMapRouteNavigate',
+		'label' => 'OpenStreetMapRouteLabel', 'shared' => 'OpenStreetMapRouteShared', 'save' => 'OpenStreetMapRouteSave',
+		'update' => 'OpenStreetMapRouteUpdate', 'saveas' => 'OpenStreetMapRouteSaveAs', 'saved' => 'OpenStreetMapRouteSaved',
+		'needlabel' => 'OpenStreetMapRouteNeedLabel', 'savedroutes' => 'OpenStreetMapRouteSavedRoutes', 'allroutes' => 'OpenStreetMapRouteAll',
+		'card' => 'OpenStreetMapRouteCard', 'deleteroute' => 'OpenStreetMapRouteDelete', 'deleted' => 'OpenStreetMapRouteDeleted',
+		'err_TABLES' => 'OpenStreetMapRouteTables', 'err_NEED_LABEL' => 'OpenStreetMapRouteNeedLabel', 'err_NOT_FOUND' => 'OpenStreetMapRouteNotFound',
 		'err_NO_ROUTE' => 'OpenStreetMapRouteNoRoute', 'err_TOO_MANY_POINTS' => 'OpenStreetMapRouteTooMany', 'err_DISABLED' => 'OpenStreetMapRouteDisabled',
 		'err_FORBIDDEN' => 'OpenStreetMapRouteForbidden', 'err_SESSION' => 'OpenStreetMapGeocodingSessionLost',
 	);
@@ -1803,6 +1809,7 @@ function openstreetmap_route_jsconfig($db)
 	$txt['continuelast'] = $langs->transnoentitiesnoconv("OpenStreetMapRouteContinue", '__NAME__');
 	$txt['openpart'] = $langs->transnoentitiesnoconv("OpenStreetMapRouteOpenPart", '__N__');
 	$txt['parts'] = $langs->transnoentitiesnoconv("OpenStreetMapRoutePartsN", '__P__', '__N__');
+	$txt['confirmdelete'] = $langs->transnoentitiesnoconv("OpenStreetMapRouteConfirmDelete", '__NAME__');
 
 	return array(
 		'service' => openstreetmap_directions_service(),
@@ -1813,6 +1820,7 @@ function openstreetmap_route_jsconfig($db)
 		'mobile' => in_array($layout, array('phone', 'tablet')),
 		'geocodeurl' => dol_buildpath('/openstreetmap/ajax/geocode.php', 1),
 		'routeurl' => dol_buildpath('/openstreetmap/ajax/route.php', 1),
+		'routesurl' => dol_buildpath('/openstreetmap/routes.php', 1),
 		'cardurls' => array(
 			'thirdparty' => DOL_URL_ROOT.'/societe/card.php?socid=',
 			'contact' => DOL_URL_ROOT.'/contact/card.php?id=',
@@ -1823,6 +1831,7 @@ function openstreetmap_route_jsconfig($db)
 		'plannermax' => array('google' => 10, 'graphhopper' => getDolGlobalInt('OPENSTREETMAP_GRAPHHOPPER_MAX_POINTS', 80)),
 		'addvisiblemax' => max(1, getDolGlobalInt('OPENSTREETMAP_ROUTE_ADD_VISIBLE_MAX', 25)),	// Not a whole town at once
 		'maxplaces' => OPENSTREETMAP_ROUTE_MAX_PLACES,
+		'route' => $route,
 		'txt' => $txt,
 	);
 }
