@@ -26,6 +26,7 @@ if (! $res) die("Include of main fails");
  * @var DoliDB $db
  * @var Translate $langs
  * @var User $user
+ * @var Societe $mysoc
  */
 
 require_once DOL_DOCUMENT_ROOT."/core/lib/admin.lib.php";
@@ -71,10 +72,24 @@ if ($actionsave) {
 	$res+=dolibarr_set_const($db, 'OPENSTREETMAP_DIRECTIONS', (in_array($directions, array('osm', 'graphhopper', 'google', 'none')) ? $directions : 'osm'), 'chaine', 0, '', $conf->entity);
 	$directionsfrom = GETPOST('OPENSTREETMAP_DIRECTIONS_FROM', 'aZ09');
 	$res+=dolibarr_set_const($db, 'OPENSTREETMAP_DIRECTIONS_FROM', (in_array($directionsfrom, array('auto', 'company', 'device')) ? $directionsfrom : 'auto'), 'chaine', 0, '', $conf->entity);
+	$mapview = GETPOST('OPENSTREETMAP_MAP_VIEW', 'aZ09');
+	$res+=dolibarr_set_const($db, 'OPENSTREETMAP_MAP_VIEW', (array_key_exists($mapview, openstreetmap_map_view_choices()) ? $mapview : 'city'), 'chaine', 0, '', $conf->entity);
+	$level = GETPOSTINT('OPENSTREETMAP_MUNICIPALITY_LEVEL');
+	$res+=($level >= 3 && $level <= 11 ? dolibarr_set_const($db, 'OPENSTREETMAP_MUNICIPALITY_LEVEL', (string) $level, 'chaine', 0, '', $conf->entity) : (dolibarr_del_const($db, 'OPENSTREETMAP_MUNICIPALITY_LEVEL', $conf->entity) >= 0 ? 1 : 0));
 
-	if ($res == 3) {
+	if ($res == 5) {
 		$db->commit();
 		setEventMessages($langs->trans("SetupSaved"), null, 'mesgs');
+		// Company and limits of the first view: searched now, so the map never waits for them
+		$mapview = getDolGlobalString('OPENSTREETMAP_MAP_VIEW', 'city');
+		if ($mapview != 'all') {
+			$companypoint = openstreetmap_company_point($db, 0);
+			if (isset($companypoint['lat']) && $mapview == 'country') {
+				openstreetmap_country_bbox($mysoc->country_code, (float) $companypoint['lat'], (float) $companypoint['lon'], 0);
+			} elseif (isset($companypoint['lat']) && $mapview == 'municipality') {
+				openstreetmap_municipality((float) $companypoint['lat'], (float) $companypoint['lon'], 0);
+			}
+		}
 	} else {
 		$db->rollback();
 		setEventMessages($langs->trans("Error"), null, 'errors');
@@ -127,6 +142,37 @@ if (isModEnabled('member') || !empty($conf->modules['adherent'])) {	// 'member' 
 	print ajax_constantonoff('OPENSTREETMAP_ENABLE_MAPS_MEMBERS', array(), null, 0, 0, 1);
 } else print $langs->trans("ModuleMustBeEnabledFirst", $langs->transnoentitiesnoconv("Module310Name"));
 print '<br><br>';
+
+// First view of the map of all objects
+print $langs->trans("OpenStreetMapView").': ';
+print $form->selectarray('OPENSTREETMAP_MAP_VIEW', openstreetmap_map_view_choices(), getDolGlobalString('OPENSTREETMAP_MAP_VIEW', 'city'), 0, 0, 0, '', 0, 0, 0, '', 'minwidth200');
+print ' <span class="opacitymedium small">'.$langs->trans("OpenStreetMapViewDesc").'</span>';
+$viewnow = openstreetmap_map_view($db);
+if (getDolGlobalString('OPENSTREETMAP_MAP_VIEW', 'city') != 'all' && $viewnow['mode'] == 'all') {
+	print '<br><span class="warning small">'.$langs->trans("OpenStreetMapViewNoCompany").'</span>';
+} elseif ($viewnow['mode'] == 'country' && $viewnow['bbox'] === null) {
+	print '<br><span class="opacitymedium small">'.$langs->trans("OpenStreetMapViewNoCountry").'</span>';
+}
+// Level of the municipalities: by country, or one of the areas found around the company
+$areas = ($viewnow['lat'] !== null ? openstreetmap_view_areas((float) $viewnow['lat'], (float) $viewnow['lon'], 1) : null);
+$levels = array(0 => $langs->trans("OpenStreetMapViewLevelAuto", openstreetmap_municipality_level($mysoc->country_code)));
+foreach ((is_array($areas) ? $areas : array()) as $arealevel => $area) {
+	if ($arealevel > 2) {
+		$levels[$arealevel] = $langs->trans("OpenStreetMapViewLevel", $area['name'], $arealevel);
+	}
+}
+print '<br>'.$langs->trans("OpenStreetMapViewMunicipalityLevel").': ';
+print $form->selectarray('OPENSTREETMAP_MUNICIPALITY_LEVEL', $levels, getDolGlobalInt('OPENSTREETMAP_MUNICIPALITY_LEVEL'), 0, 0, 0, '', 0, 0, 0, '', 'minwidth200');
+print ' <span class="opacitymedium small">'.$langs->trans("OpenStreetMapViewMunicipalityLevelDesc").'</span>';
+if ($viewnow['mode'] == 'municipality') {
+	$municipality = openstreetmap_municipality((float) $viewnow['lat'], (float) $viewnow['lon'], 1);
+	if ($municipality) {
+		print '<br><span class="opacitymedium small">'.$langs->trans("OpenStreetMapViewMunicipalityFound", $municipality['name']).'</span>';
+	} else {
+		print '<br><span class="opacitymedium small">'.$langs->trans("OpenStreetMapViewNoMunicipality").'</span>';
+	}
+}
+print '<br>';
 
 print $langs->trans("OpenStreetMapZoomLevel", 2, 18).': ';
 print '<input class="flat" name="OPENSTREETMAP_MAPS_ZOOM_LEVEL" id="OPENSTREETMAP_MAPS_ZOOM_LEVEL" value="'.(GETPOSTISSET("OPENSTREETMAP_MAPS_ZOOM_LEVEL") ? GETPOST("OPENSTREETMAP_MAPS_ZOOM_LEVEL", 'int') : getDolGlobalInt('OPENSTREETMAP_MAPS_ZOOM_LEVEL', 15)).'" size="2">';

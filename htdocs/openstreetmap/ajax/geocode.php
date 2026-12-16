@@ -108,6 +108,7 @@ $filters = array(
 	'search_customer' => GETPOST('search_customer', 'alpha'),
 	'search_supplier' => GETPOST('search_supplier', 'alpha'),
 	'search_status' => GETPOST('search_status', 'intcomma'),
+	'search_state' => GETPOSTINT('search_state'),
 );
 $resql = $db->query(openstreetmap_list_sql($db, $user, $mode, $filters, $id));
 if (!$resql) {

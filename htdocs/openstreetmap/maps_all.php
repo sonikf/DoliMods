@@ -70,6 +70,7 @@ $search_tag_member = GETPOSTINT('search_tag_member');
 $search_customer = GETPOST('search_customer', 'alpha');
 $search_supplier = GETPOST('search_supplier', 'alpha');
 $search_status = GETPOST('search_status', 'intcomma');
+$search_state = GETPOSTINT('search_state');
 if ($search_status == '') {
 	$search_status = '1';
 }
@@ -99,6 +100,7 @@ $filters = array(
 	'search_customer' => $search_customer,
 	'search_supplier' => $search_supplier,
 	'search_status' => $search_status,
+	'search_state' => $search_state,
 );
 
 
@@ -164,6 +166,14 @@ if ($mode == 'member' && (isModEnabled('category') || !empty($conf->modules['cat
 	print $formother->select_categories('member', $search_tag_member, 'search_tag_member', 0, $langs->trans("MembersCategoriesShort"), 'maxwidth250');
 	print '</div>';
 }
+// State / province / region of the country of the company
+if (!getDolGlobalString('SOCIETE_DISABLE_STATE')) {
+	require_once DOL_DOCUMENT_ROOT.'/core/class/html.formcompany.class.php';
+	$formcompany = new FormCompany($db);
+	print '<div class="divsearchfield">'.$langs->trans('State').': ';
+	print $formcompany->select_state($search_state, $mysoc->country_code, 'search_state', 'maxwidth200');
+	print '</div>';
+}
 print '<input type="submit" class="button smallpaddingimp" value="'.$langs->trans("Search").'">';
 print '</form>';
 
@@ -198,7 +208,7 @@ if (!$resql) {
 		} elseif (!empty($point['pending'])) {
 			$pending[] = (int) $obj->id;
 		} elseif ($point['error'] != 'NO_ADDRESS') {
-			$errors[] = array('name' => openstreetmap_list_name($obj), 'address' => dol_format_address($obj, 1, ', '), 'label' => $point['label']);
+			$errors[] = array('id' => (int) $obj->id, 'name' => openstreetmap_list_name($obj), 'address' => dol_format_address($obj, 1, ', '), 'label' => $point['label']);
 		}
 	}
 }
@@ -251,9 +261,13 @@ print '</div>';
 
 print '<div id="map" class="divmap" style="width: 100%; height: 600px; min-height: 400px;"></div>';
 print '<div id="osm_errors_title"'.(count($errors) ? '' : ' class="hidden"').'><br>'.$langs->trans("OpenStreetMapFollowingAddressCantBeLocalized").'</div>';
+// An address not located links to the form of its card (new tab); it is searched again on the next visit
+$editurl = openstreetmap_list_edit_url($mode);
 print '<ul id="osm_errors">';
 foreach ($errors as $err) {
-	print '<li>'.dol_escape_htmltag($err['name']).' - '.dol_escape_htmltag($err['address']).' <span class="opacitymedium">('.dol_escape_htmltag($err['label']).')</span></li>';
+	print '<li><a class="osm-error-fix" href="'.dol_escape_htmltag($editurl.((int) $err['id'])).'" target="_blank" rel="noopener" title="'.dol_escape_htmltag($langs->trans("OpenStreetMapFixAddress")).'">';
+	print '<span class="fa fa-pencil-alt paddingright"></span>'.dol_escape_htmltag($err['name']).'</a>';
+	print ' - '.dol_escape_htmltag($err['address']).' <span class="opacitymedium">('.dol_escape_htmltag($err['label']).')</span></li>';
 }
 print '</ul>';
 
@@ -264,11 +278,14 @@ $jsconf = array(
 	'url' => dol_buildpath('/openstreetmap/ajax/geocode.php', 1),
 	'mode' => $mode,
 	'filters' => $filters,
+	'view' => openstreetmap_map_view($db),
+	'editurl' => $editurl,
 	'lat' => (float) getDolGlobalString('OPENSTREETMAP_DEFAULT_LAT', '52.2'),
 	'lon' => (float) getDolGlobalString('OPENSTREETMAP_DEFAULT_LON', '5.3'),
 	'tileurl' => openstreetmap_get_tile_url(),
 	'attribution' => openstreetmap_get_tile_attribution(),
 	'txt' => array(
+		'fix' => $langs->transnoentitiesnoconv("OpenStreetMapFixAddress"),
 		'done' => $langs->transnoentitiesnoconv("OpenStreetMapGeocodingDone"),
 		'stopped' => $langs->transnoentitiesnoconv("OpenStreetMapGeocodingStopped"),
 		'unavailable' => $langs->transnoentitiesnoconv("OpenStreetMapGeocodingServiceUnavailable"),
@@ -302,7 +319,12 @@ print '<script>
 	}
 	cfg.markers.forEach(addMarker);
 	map.addLayer(group);
-	if (cfg.markers.length > 0) {
+	/* First view (setup): city, municipality or country of the company, or all the markers */
+	if (cfg.view.mode !== "all" && cfg.view.bbox) {
+		map.fitBounds([[cfg.view.bbox[0], cfg.view.bbox[1]], [cfg.view.bbox[2], cfg.view.bbox[3]]]);
+	} else if (cfg.view.mode !== "all") {
+		map.setView([cfg.view.lat, cfg.view.lon], cfg.view.zoom);
+	} else if (cfg.markers.length > 0) {
 		map.fitBounds(group.getBounds(), {padding: [20, 20], maxZoom: 15});
 	}
 
@@ -398,7 +420,22 @@ print '<script>
 					located();
 					nberrors++;
 					var li = document.createElement("li");
-					li.textContent = (data.name || "") + " - " + (data.address || "") + " (" + (data.label || data.error) + ")";
+					var fix = document.createElement("a");
+					fix.className = "osm-error-fix";
+					fix.href = cfg.editurl + encodeURIComponent(data.id);
+					fix.target = "_blank";
+					fix.rel = "noopener";
+					fix.title = cfg.txt.fix;
+					var icon = document.createElement("span");
+					icon.className = "fa fa-pencil-alt paddingright";
+					fix.appendChild(icon);
+					fix.appendChild(document.createTextNode(data.name || ""));
+					li.appendChild(fix);
+					li.appendChild(document.createTextNode(" - " + (data.address || "") + " "));
+					var why = document.createElement("span");
+					why.className = "opacitymedium";
+					why.textContent = "(" + (data.label || data.error) + ")";
+					li.appendChild(why);
 					document.getElementById("osm_errors").appendChild(li);
 					document.getElementById("osm_errors_title").classList.remove("hidden");
 				} else {

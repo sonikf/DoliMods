@@ -1028,7 +1028,7 @@ function openstreetmap_photon_parse($data, $countrycode)
  *  @param		User		$user		User
  *  @param		string		$mode		'thirdparty', 'contact' or 'member'
  *  @param		array<string,mixed>	$filters	Filters: socid, search_sale, search_tag_customer, search_tag_member,
- *  											search_customer, search_supplier, search_status
+ *  											search_customer, search_supplier, search_status, search_state
  *  @param		int			$onlyid		Id of one object to return, or 0 for all
  *  @return		string					SQL request
  */
@@ -1107,6 +1107,9 @@ function openstreetmap_list_sql($db, $user, $mode, $filters, $onlyid = 0)
 			$sql .= " AND s.rowid IN (SELECT cs.fk_member FROM ".MAIN_DB_PREFIX."categorie_member as cs WHERE cs.fk_categorie = ".((int) $filters['search_tag_member']).")";
 		}
 	}
+	if (!empty($filters['search_state']) && $filters['search_state'] > 0) {
+		$sql .= " AND s.".($mode == 'member' ? 'state_id' : 'fk_departement')." = ".((int) $filters['search_state']);
+	}
 	if ($onlyid > 0) {
 		$sql .= " AND s.rowid = ".((int) $onlyid);
 	}
@@ -1127,6 +1130,310 @@ function openstreetmap_list_name($obj)
 		return (string) $obj->name;
 	}
 	return trim((!empty($obj->societe) ? $obj->societe.' - ' : '').(isset($obj->firstname) ? $obj->firstname : '').' '.(isset($obj->lastname) ? $obj->lastname : ''));
+}
+
+/**
+ *  Return the choices of the first view of the map of all objects (OPENSTREETMAP_MAP_VIEW)
+ *
+ *  @return		array<string,string>	Label per choice
+ */
+function openstreetmap_map_view_choices()
+{
+	global $langs;
+
+	$langs->load("openstreetmap@openstreetmap");
+	return array(
+		'city' => $langs->trans("OpenStreetMapViewCity"),
+		'municipality' => $langs->trans("OpenStreetMapViewMunicipality"),
+		'country' => $langs->trans("OpenStreetMapViewCountry"),
+		'all' => $langs->trans("OpenStreetMapViewAll"),
+	);
+}
+
+/**
+ *  Return the first view of the map of all objects.
+ *  Limits are searched when the setup is saved: the page never waits for a service. Without them, the map opens
+ *  around the company; when the company is not located, it shows all the markers.
+ *
+ *  @param		DoliDB		$db			Database handler
+ *  @return		array{mode:string,lat:?float,lon:?float,zoom:int,bbox:?array<int,float>}	View (bbox: south, west, north, east)
+ */
+function openstreetmap_map_view($db)
+{
+	global $mysoc;
+
+	$mode = getDolGlobalString('OPENSTREETMAP_MAP_VIEW', 'city');
+	if (!array_key_exists($mode, openstreetmap_map_view_choices())) {
+		$mode = 'city';
+	}
+	$view = array('mode' => $mode, 'lat' => null, 'lon' => null, 'zoom' => 0, 'bbox' => null);
+	if ($mode == 'all') {
+		return $view;
+	}
+	$point = openstreetmap_company_point($db, 1);
+	if (!isset($point['lat'])) {
+		$view['mode'] = 'all';
+		return $view;
+	}
+	$view['lat'] = (float) $point['lat'];
+	$view['lon'] = (float) $point['lon'];
+	$view['zoom'] = ($mode == 'city' ? 11 : ($mode == 'municipality' ? 13 : 6));
+	if ($mode == 'country') {
+		$view['bbox'] = openstreetmap_country_bbox(is_object($mysoc) ? (string) $mysoc->country_code : '', $view['lat'], $view['lon'], 1);
+	} elseif ($mode == 'municipality') {
+		$municipality = openstreetmap_municipality($view['lat'], $view['lon'], 1);
+		$view['bbox'] = ($municipality ? $municipality['bbox'] : null);
+	}
+	return $view;
+}
+
+/**
+ *  Return the base URL of Nominatim (setup URL without /search)
+ *
+ *  @return		string		URL
+ */
+function openstreetmap_nominatim_base()
+{
+	return (string) preg_replace('/\/search(\.php)?$/', '', getDolGlobalString('OPENSTREETMAP_NOMINATIM_URL', 'https://nominatim.openstreetmap.org/search'));
+}
+
+/**
+ *  Return the query string to add to the URLs of Nominatim (email of the setup)
+ *
+ *  @return		string		'' or '&email=...'
+ */
+function openstreetmap_nominatim_email()
+{
+	return getDolGlobalString('OPENSTREETMAP_NOMINATIM_EMAIL') ? '&email='.urlencode(getDolGlobalString('OPENSTREETMAP_NOMINATIM_EMAIL')) : '';
+}
+
+/**
+ *  Return the administrative areas of OpenStreetMap that contain a point, per admin_level (2=country...).
+ *  Stored in OPENSTREETMAP_VIEW_AREAS, searched only when asked.
+ *
+ *  @param		float		$lat		Latitude (of the company)
+ *  @param		float		$lon		Longitude
+ *  @param		int			$nosearch	1=Read only the stored areas, 0=Search them if needed
+ *  @return		?array<int,array{name:string,osm:string}>	Areas per level, or null if not known
+ */
+function openstreetmap_view_areas($lat, $lon, $nosearch = 1)
+{
+	global $conf, $db;
+
+	$key = sprintf('%.4F,%.4F', $lat, $lon);
+	$stored = json_decode(getDolGlobalString('OPENSTREETMAP_VIEW_AREAS'), true);
+	if (is_array($stored) && isset($stored['point'], $stored['areas']) && $stored['point'] === $key && is_array($stored['areas'])) {
+		return $stored['areas'];
+	}
+	if ($nosearch) {
+		return null;
+	}
+	$query = '&lat='.urlencode(sprintf('%.6F', $lat)).'&lon='.urlencode(sprintf('%.6F', $lon)).openstreetmap_nominatim_email();
+	openstreetmap_nominatim_throttle();
+	$place = openstreetmap_get_json(openstreetmap_nominatim_base().'/reverse?format=jsonv2&zoom=18'.$query);
+	if (!is_array($place) || empty($place['place_id'])) {
+		dol_syslog("openstreetmap_view_areas: no place at ".$key, LOG_WARNING);
+		return null;
+	}
+	openstreetmap_nominatim_throttle();
+	$details = openstreetmap_get_json(openstreetmap_nominatim_base().'/details?format=json&addressdetails=1&place_id='.((int) $place['place_id']).openstreetmap_nominatim_email());
+	if (!is_array($details) || empty($details['address']) || !is_array($details['address'])) {
+		dol_syslog("openstreetmap_view_areas: no details for ".$key, LOG_WARNING);
+		return null;
+	}
+	$areas = array();
+	foreach ($details['address'] as $line) {
+		if (is_array($line) && isset($line['type'], $line['admin_level'], $line['osm_type'], $line['osm_id']) && $line['type'] == 'administrative'
+			&& $line['osm_type'] == 'R' && $line['admin_level'] >= 2 && $line['admin_level'] <= 11 && !isset($areas[(int) $line['admin_level']])) {
+			$areas[(int) $line['admin_level']] = array('name' => dol_trunc((string) $line['localname'], 100, 'right', 'UTF-8', 1), 'osm' => 'R'.((int) $line['osm_id']));
+		}
+	}
+	ksort($areas);
+	include_once DOL_DOCUMENT_ROOT.'/core/lib/admin.lib.php';
+	dolibarr_set_const($db, 'OPENSTREETMAP_VIEW_AREAS', json_encode(array('point' => $key, 'areas' => $areas)), 'chaine', 0, '', $conf->entity);
+	return $areas;
+}
+
+/**
+ *  Return the admin_level of the municipalities in a country, as mapped in OpenStreetMap.
+ *  OPENSTREETMAP_MUNICIPALITY_LEVEL overrides it.
+ *
+ *  @param		string		$countrycode	ISO code of the country
+ *  @return		int							Level (8 in most countries)
+ */
+function openstreetmap_municipality_level($countrycode)
+{
+	if (getDolGlobalInt('OPENSTREETMAP_MUNICIPALITY_LEVEL') > 2) {
+		return getDolGlobalInt('OPENSTREETMAP_MUNICIPALITY_LEVEL');
+	}
+	$levels = array('DK' => 7, 'GR' => 7, 'NO' => 7, 'PL' => 7, 'PT' => 7, 'SE' => 7);
+	$countrycode = dol_strtoupper((string) $countrycode);
+	return isset($levels[$countrycode]) ? $levels[$countrycode] : 8;
+}
+
+/**
+ *  Return the limits of the OpenStreetMap relations (south, west, north, east)
+ *
+ *  @param		string		$osmid		Relation, for example R7444
+ *  @param		float		$lat		Latitude of the company: only the parts within 1500 km are kept
+ *  @param		float		$lon		Longitude
+ *  @return		?array<int,float>		Limits, or null if not found
+ */
+function openstreetmap_area_bbox($osmid, $lat, $lon)
+{
+	openstreetmap_nominatim_throttle();
+	$data = openstreetmap_get_json(openstreetmap_nominatim_base().'/lookup?format=jsonv2&polygon_geojson=1&polygon_threshold=0.05&osm_ids='.urlencode($osmid).openstreetmap_nominatim_email());
+	$first = (is_array($data) && isset($data[0]) && is_array($data[0])) ? $data[0] : array();
+	if (empty($first['boundingbox']) || !is_array($first['boundingbox']) || count($first['boundingbox']) != 4) {
+		dol_syslog("openstreetmap_area_bbox: ".$osmid." not found", LOG_WARNING);
+		return null;
+	}
+	// Nominatim: south, north, west, east
+	$b = array_map('floatval', $first['boundingbox']);
+	$bbox = array($b[0], $b[2], $b[1], $b[3]);
+	// Parts far from the company (overseas territories) are left out
+	$geo = (isset($first['geojson']) && is_array($first['geojson'])) ? $first['geojson'] : array();
+	$polygons = array();
+	if (isset($geo['type'], $geo['coordinates']) && $geo['type'] == 'Polygon') {
+		$polygons = array($geo['coordinates']);
+	} elseif (isset($geo['type'], $geo['coordinates']) && $geo['type'] == 'MultiPolygon') {
+		$polygons = $geo['coordinates'];
+	}
+	$near = null;
+	foreach ($polygons as $polygon) {
+		$part = null;
+		foreach ((isset($polygon[0]) && is_array($polygon[0]) ? $polygon[0] : array()) as $pt) {
+			if (!is_array($pt) || count($pt) < 2) {
+				continue;
+			}
+			$part = $part === null ? array((float) $pt[1], (float) $pt[0], (float) $pt[1], (float) $pt[0]) : array(min($part[0], (float) $pt[1]), min($part[1], (float) $pt[0]), max($part[2], (float) $pt[1]), max($part[3], (float) $pt[0]));
+		}
+		if ($part === null) {
+			continue;
+		}
+		$clat = max($part[0], min($part[2], $lat));
+		$clon = max($part[1], min($part[3], $lon));
+		if (openstreetmap_distance_km($lat, $lon, $clat, $clon) <= 1500) {
+			$near = $near === null ? $part : array(min($near[0], $part[0]), min($near[1], $part[1]), max($near[2], $part[2]), max($near[3], $part[3]));
+		}
+	}
+	return $near !== null ? $near : $bbox;
+}
+
+/**
+ *  Return the distance between two points in km (great circle)
+ *
+ *  @param		float		$lat1		Latitude of the first point
+ *  @param		float		$lon1		Longitude of the first point
+ *  @param		float		$lat2		Latitude of the second point
+ *  @param		float		$lon2		Longitude of the second point
+ *  @return		float					Distance in km
+ */
+function openstreetmap_distance_km($lat1, $lon1, $lat2, $lon2)
+{
+	$dlat = deg2rad($lat2 - $lat1);
+	$dlon = deg2rad($lon2 - $lon1);
+	$a = sin($dlat / 2) * sin($dlat / 2) + cos(deg2rad($lat1)) * cos(deg2rad($lat2)) * sin($dlon / 2) * sin($dlon / 2);
+	return 6371 * 2 * asin(min(1, sqrt($a)));
+}
+
+/**
+ *  Return the municipality of a point, from the areas of OpenStreetMap at the level of the municipalities of the
+ *  country. Stored in OPENSTREETMAP_MUNICIPALITY ("lat,lon|level|name|south,west,north,east").
+ *
+ *  @param		float		$lat		Latitude (of the company)
+ *  @param		float		$lon		Longitude
+ *  @param		int			$nosearch	1=Read only the stored result, 0=Search it if needed
+ *  @return		?array{name:string,level:int,bbox:array<int,float>}	Municipality, or null if not known
+ */
+function openstreetmap_municipality($lat, $lon, $nosearch = 1)
+{
+	global $conf, $db, $mysoc;
+
+	$key = sprintf('%.4F,%.4F', $lat, $lon);
+	$level = openstreetmap_municipality_level(is_object($mysoc) ? (string) $mysoc->country_code : '');
+	$parts = explode('|', getDolGlobalString('OPENSTREETMAP_MUNICIPALITY'));
+	if (count($parts) == 4 && $parts[0] === $key && (int) $parts[1] == $level && preg_match('/^(-?[0-9.]+),(-?[0-9.]+),(-?[0-9.]+),(-?[0-9.]+)$/', $parts[3], $reg)) {
+		return array('name' => $parts[2], 'level' => (int) $parts[1], 'bbox' => array((float) $reg[1], (float) $reg[2], (float) $reg[3], (float) $reg[4]));
+	}
+	if ($nosearch) {
+		return null;
+	}
+	$areas = openstreetmap_view_areas($lat, $lon, 0);
+	if (empty($areas[$level])) {
+		dol_syslog("openstreetmap_municipality: no area of level ".$level." at ".$key, LOG_WARNING);
+		return null;
+	}
+	$bbox = openstreetmap_area_bbox($areas[$level]['osm'], $lat, $lon);
+	if ($bbox === null) {
+		return null;
+	}
+	$name = str_replace('|', ' ', $areas[$level]['name']);
+	$values = array();
+	foreach ($bbox as $v) {
+		$values[] = sprintf('%.5F', $v);
+	}
+	include_once DOL_DOCUMENT_ROOT.'/core/lib/admin.lib.php';
+	dolibarr_set_const($db, 'OPENSTREETMAP_MUNICIPALITY', $key.'|'.$level.'|'.$name.'|'.implode(',', $values), 'chaine', 0, '', $conf->entity);
+	return array('name' => $name, 'level' => $level, 'bbox' => $bbox);
+}
+
+/**
+ *  Return the limits of the country of a point (south, west, north, east), without its far territories.
+ *  Stored in OPENSTREETMAP_COUNTRY_BBOX ("CC:south,west,north,east").
+ *
+ *  @param		string		$countrycode	ISO code of the country
+ *  @param		float		$lat			Latitude (of the company)
+ *  @param		float		$lon			Longitude
+ *  @param		int			$nosearch		1=Read only the stored limits, 0=Search them if needed
+ *  @return		?array<int,float>			Limits, or null if not known
+ */
+function openstreetmap_country_bbox($countrycode, $lat, $lon, $nosearch = 1)
+{
+	global $conf, $db;
+
+	$countrycode = dol_strtoupper(trim((string) $countrycode));
+	if (!preg_match('/^[A-Z]{2}$/', $countrycode)) {
+		return null;
+	}
+	if (preg_match('/^'.$countrycode.':(-?[0-9.]+),(-?[0-9.]+),(-?[0-9.]+),(-?[0-9.]+)$/', getDolGlobalString('OPENSTREETMAP_COUNTRY_BBOX'), $reg)) {
+		return array((float) $reg[1], (float) $reg[2], (float) $reg[3], (float) $reg[4]);
+	}
+	if ($nosearch) {
+		return null;
+	}
+	$areas = openstreetmap_view_areas($lat, $lon, 0);
+	if (empty($areas[2])) {
+		return null;
+	}
+	$bbox = openstreetmap_area_bbox($areas[2]['osm'], $lat, $lon);
+	if ($bbox === null) {
+		return null;
+	}
+	$values = array();
+	foreach ($bbox as $v) {
+		$values[] = sprintf('%.5F', $v);
+	}
+	include_once DOL_DOCUMENT_ROOT.'/core/lib/admin.lib.php';
+	dolibarr_set_const($db, 'OPENSTREETMAP_COUNTRY_BBOX', $countrycode.':'.implode(',', $values), 'chaine', 0, '', $conf->entity);
+	return $bbox;
+}
+
+/**
+ *  Return the URL of the form to change an object of the map of all objects, without its id (to fix its address)
+ *
+ *  @param		string		$mode		'thirdparty', 'contact' or 'member'
+ *  @return		string					URL ending with the parameter of the id
+ */
+function openstreetmap_list_edit_url($mode)
+{
+	if ($mode == 'contact') {
+		return DOL_URL_ROOT.'/contact/card.php?action=edit&id=';
+	}
+	if ($mode == 'member') {
+		return DOL_URL_ROOT.'/adherents/card.php?action=edit&rowid=';
+	}
+	return DOL_URL_ROOT.'/societe/card.php?action=edit&socid=';
 }
 
 /**
@@ -1247,6 +1554,26 @@ function openstreetmap_company_address()
 		return '';
 	}
 	return trim(str_replace(array("\r\n", "\r", "\n"), ', ', (string) dol_format_address($mysoc, 1, ', ')), ' ,');
+}
+
+/**
+ *  Return the coordinates of the company (stored like the other addresses, type 'company')
+ *
+ *  @param		DoliDB		$db			Database handler
+ *  @param		int			$nosearch	1=Read only the stored coordinates, 0=Search them if needed
+ *  @return		array<string,mixed>		Result of openstreetmap_get_coordinates()
+ */
+function openstreetmap_company_point($db, $nosearch = 1)
+{
+	global $mysoc;
+
+	if (!is_object($mysoc) || openstreetmap_company_address() === '') {
+		return array('error' => 'NO_ADDRESS', 'label' => 'Address not defined', 'cached' => 0);
+	}
+	if (empty($mysoc->country)) {
+		$mysoc->country = '';
+	}
+	return openstreetmap_get_coordinates($db, 'company', 0, $mysoc, null, $nosearch);
 }
 
 /**
