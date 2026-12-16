@@ -79,6 +79,22 @@ if (!isModEnabled('openstreetmap')) {
 if (!empty($user->socid)) {
 	$socid = $user->socid;
 }
+if ($mode == 'company') {
+	// Coordinates of the company, start of the routes; only users who can see one of the maps may ask
+	if (!$user->hasRight('societe', 'lire') && !$user->hasRight('societe', 'contact', 'lire') && !$user->hasRight('adherent', 'lire')) {
+		openstreetmap_geocode_answer(array('error' => 'FORBIDDEN'), 403);
+	}
+	if (session_status() == PHP_SESSION_ACTIVE) {
+		session_write_close();
+	}
+	@set_time_limit(60);
+	$point = openstreetmap_company_point($db, 0);
+	if (isset($point['lat'])) {
+		openstreetmap_geocode_answer(array('lat' => (float) $point['lat'], 'lon' => (float) $point['lon']));
+	}
+	$error = (in_array($point['error'], array('ZERO_RESULTS', 'NO_ADDRESS')) ? $point['error'] : 'SERVICE_UNAVAILABLE');
+	openstreetmap_geocode_answer(array('error' => $error, 'label' => $point['label']));
+}
 if ($mode == 'thirdparty') {
 	$allowed = $user->hasRight('societe', 'lire');
 } elseif ($mode == 'contact') {

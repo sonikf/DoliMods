@@ -42,6 +42,7 @@ require_once DOL_DOCUMENT_ROOT."/core/lib/contact.lib.php";
 require_once DOL_DOCUMENT_ROOT."/core/lib/member.lib.php";
 require_once DOL_DOCUMENT_ROOT."/contact/class/contact.class.php";
 dol_include_once("/openstreetmap/lib/openstreetmap.lib.php");
+dol_include_once("/openstreetmap/lib/routing.lib.php");
 
 $langs->load("openstreetmap@openstreetmap");
 
@@ -233,6 +234,9 @@ if ($address && $address != $object->country) {
 		if ($directions !== '') {
 			$popup .= '<br>'.$directions;
 		}
+		// Stop of a route (kept in the browser, the route is on the map of all objects)
+		$onelineaddress = trim(str_replace(array("\r\n", "\r", "\n"), ', ', (string) $address), ' ,');
+		$routeadd = (in_array($typeobject, array('thirdparty', 'contact', 'member')) ? openstreetmap_route_add_link($typeobject, (int) $object->id, (string) $objectname, (float) $point['lat'], (float) $point['lon'], $onelineaddress, 'button smallpaddingimp') : '');
 
 		print openstreetmap_include_leaflet(0);
 		print '<div id="map" class="divmap" style="width: '.($dol_openinpopup ? '100%' : '90%').'; height: 500px; margin: 0 auto;"></div>';
@@ -248,8 +252,13 @@ if ($address && $address != $object->country) {
 			new OsmMapTools(map, {txt: '.openstreetmap_json_for_script(openstreetmap_maptools_txt()).', locate: true, fullscreen: true, print: true});
 		})();
 		</script>';
-		if ($directions !== '') {
-			print '<div class="center paddingtop">'.openstreetmap_directions_link((float) $point['lat'], (float) $point['lon'], 'button smallpaddingimp').'</div>';
+		if ($directions !== '' || $routeadd !== '') {
+			print '<div class="center paddingtop">';
+			if ($directions !== '') {
+				print openstreetmap_directions_link((float) $point['lat'], (float) $point['lon'], 'button smallpaddingimp');
+			}
+			print $routeadd;
+			print '</div>';
 		}
 	} else {
 		print $langs->trans('OpenStreetMapMapsAddressNotFound');

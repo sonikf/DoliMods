@@ -41,6 +41,7 @@ require_once DOL_DOCUMENT_ROOT."/core/class/html.formother.class.php";
 require_once DOL_DOCUMENT_ROOT."/societe/class/societe.class.php";
 require_once DOL_DOCUMENT_ROOT."/contact/class/contact.class.php";
 dol_include_once("/openstreetmap/lib/openstreetmap.lib.php");
+dol_include_once("/openstreetmap/lib/routing.lib.php");
 
 $langs->loadLangs(array("openstreetmap@openstreetmap", "companies", "commercial", "categories", "members"));
 
@@ -71,6 +72,7 @@ $search_customer = GETPOST('search_customer', 'alpha');
 $search_supplier = GETPOST('search_supplier', 'alpha');
 $search_status = GETPOST('search_status', 'intcomma');
 $search_state = GETPOSTINT('search_state');
+$routeresume = (GETPOST('route', 'aZ09') == 'last');	// Show the last route of the browser at once (after "Add to the route" on a card)
 if ($search_status == '') {
 	$search_status = '1';
 }
@@ -200,6 +202,7 @@ if (!$resql) {
 
 		if (isset($point['lat'])) {
 			$markers[] = array(
+				'id' => (int) $obj->id,
 				'lat' => (float) $point['lat'],
 				'lon' => (float) $point['lon'],
 				'natures' => openstreetmap_marker_natures($mode, $obj),
@@ -261,6 +264,9 @@ foreach (openstreetmap_marker_nature_labels($mode) as $nature => $label) {
 }
 print '</div>';
 
+// Route with several stops (js/osmroute.js)
+print '<div id="osm_route" class="osm-route"></div>';
+
 print '<div id="map" class="divmap" style="width: 100%; height: 600px; min-height: 400px;"></div>';
 print '<div id="osm_errors_title"'.(count($errors) ? '' : ' class="hidden"').'><br>'.$langs->trans("OpenStreetMapFollowingAddressCantBeLocalized").'</div>';
 // An address not located links to the form of its card (new tab); it is searched again on the next visit
@@ -274,6 +280,7 @@ foreach ($errors as $err) {
 print '</ul>';
 
 $jsconf = array(
+	'route' => (openstreetmap_routes_enabled() ? array_merge(openstreetmap_route_jsconfig($db), array('resume' => ($routeresume ? 1 : 0))) : null),
 	'tools' => openstreetmap_maptools_txt(),
 	'markers' => $markers,
 	'pending' => $togeocode,
@@ -318,12 +325,31 @@ print '<script>
 	L.control.scale().addTo(map);
 	var group = (typeof L.markerClusterGroup === "function") ? L.markerClusterGroup() : L.featureGroup();
 	var legend = new OsmMarkers.Legend(group, "osm_legend");
+	var route = null;
+	var picking = false;
+	/* While picking stops on the map, markers have no popup: a click adds or removes the stop */
+	function setMarkerPicking(marker, on) {
+		if (on && marker.getPopup()) {
+			marker.osmPopup = marker.getPopup();
+			marker.unbindPopup();
+		} else if (!on && marker.osmPopup) {
+			marker.bindPopup(marker.osmPopup);
+			marker.osmPopup = null;
+		}
+	}
 	function addMarker(m) {
 		var marker = OsmMarkers.marker(m.lat, m.lon, m.natures, m.popup);	/* popup escaped by the server */
 		marker.osmName = m.name || "";
 		marker.osmText = m.address || "";
+		marker.osmStop = {key: cfg.mode + "-" + m.id, type: cfg.mode, id: m.id, name: m.name || "", address: m.address || "", lat: m.lat, lon: m.lon};
+		setMarkerPicking(marker, picking);
 		legend.add(marker);
 	}
+	group.on("click", function(e) {
+		if (picking && route && e.layer && e.layer.osmStop) {
+			route.togglePick(e.layer.osmStop);
+		}
+	});
 	cfg.markers.forEach(addMarker);
 	/* My location, full screen, print, search of the markers shown by the legend */
 	new OsmMapTools(map, {txt: cfg.tools, locate: true, fullscreen: true, print: true, search: {
@@ -331,6 +357,28 @@ print '<script>
 		markers: function() { return legend.markers.filter(function(m) { return legend.visible(m); }); }
 	}});
 	map.addLayer(group);
+	/* Route: started after the markers, so a problem there never hides them */
+	if (cfg.route) {
+		try {
+			route = new OsmDirections.Route(cfg.route, "osm_route", {
+				map: map,
+				setPicking: function(on) {
+					picking = on;
+					map.closePopup();
+					legend.markers.forEach(function(m) { setMarkerPicking(m, on); });
+				},
+				visible: function() {
+					/* Markers shown by the legend, in the visible part of the map */
+					var bounds = map.getBounds();
+					return legend.markers.filter(function(m) {
+						return legend.visible(m) && bounds.contains(m.getLatLng());
+					}).map(function(m) { return m.osmStop; });
+				}
+			});
+		} catch (e) {
+			console.log("openstreetmap route: " + e.message);
+		}
+	}
 	/* First view (setup): city, municipality or country of the company, or all the markers */
 	if (cfg.view.mode !== "all" && cfg.view.bbox) {
 		map.fitBounds([[cfg.view.bbox[0], cfg.view.bbox[1]], [cfg.view.bbox[2], cfg.view.bbox[3]]]);

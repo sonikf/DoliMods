@@ -123,6 +123,7 @@ function openstreetmap_include_leaflet($withcluster = 0)
 	$out .= '<link rel="stylesheet" href="'.openstreetmap_asset_url('/openstreetmap/css/openstreetmap.css').'">'."\n";
 	$out .= '<script src="'.openstreetmap_asset_url('/openstreetmap/js/osmmarkers.js').'"></script>'."\n";
 	$out .= '<script src="'.openstreetmap_asset_url('/openstreetmap/js/osmmaptools.js').'"></script>'."\n";
+	$out .= '<script src="'.openstreetmap_asset_url('/openstreetmap/js/osmroute.js').'"></script>'."\n";
 	if ($withcluster) {
 		$out .= '<link rel="stylesheet" href="'.$url.'/markercluster/MarkerCluster.css">'."\n";
 		$out .= '<link rel="stylesheet" href="'.$url.'/markercluster/MarkerCluster.Default.css">'."\n";
@@ -590,12 +591,25 @@ function openstreetmap_nominatim_delay()
  */
 function openstreetmap_nominatim_throttle()
 {
-	$delay = openstreetmap_nominatim_delay() / 1000;
+	openstreetmap_throttle('nominatim', openstreetmap_nominatim_delay());
+}
+
+/**
+ *  Wait so that a service gets at most one request per delay, also between concurrent PHP processes
+ *  (a lock file per service holds the time of the last request)
+ *
+ *  @param		string		$name		Name of the service (name of the lock file)
+ *  @param		int			$delayms	Delay between 2 requests in milliseconds (0 = no wait)
+ *  @return		void
+ */
+function openstreetmap_throttle($name, $delayms)
+{
+	$delay = $delayms / 1000;
 	if ($delay <= 0) {
 		return;
 	}
 	$dir = openstreetmap_cache_dir();
-	$fp = ($dir ? @fopen($dir.'/nominatim.lock', 'c+') : false);
+	$fp = ($dir ? @fopen($dir.'/'.preg_replace('/[^a-z0-9_]/', '', dol_strtolower($name)).'.lock', 'c+') : false);
 	if (!$fp) {
 		usleep((int) ($delay * 1000000));	// No lock file possible: always wait, never exceed the limit
 		return;
@@ -1029,7 +1043,7 @@ function openstreetmap_photon_parse($data, $countrycode)
  *  @param		User		$user		User
  *  @param		string		$mode		'thirdparty', 'contact' or 'member'
  *  @param		array<string,mixed>	$filters	Filters: socid, search_sale, search_tag_customer, search_tag_member,
- *  											search_customer, search_supplier, search_status, search_state
+ *  											search_customer, search_supplier, search_status, search_state, search_name, limit
  *  @param		int			$onlyid		Id of one object to return, or 0 for all
  *  @return		string					SQL request
  */
@@ -1111,11 +1125,24 @@ function openstreetmap_list_sql($db, $user, $mode, $filters, $onlyid = 0)
 	if (!empty($filters['search_state']) && $filters['search_state'] > 0) {
 		$sql .= " AND s.".($mode == 'member' ? 'state_id' : 'fk_departement')." = ".((int) $filters['search_state']);
 	}
+	// Search by name (stops of a route)
+	if (isset($filters['search_name']) && trim((string) $filters['search_name']) !== '') {
+		if ($mode == 'thirdparty') {
+			$sql .= natural_search(array('s.nom', 's.name_alias', 's.town', 's.zip', 's.code_client'), (string) $filters['search_name']);
+		} elseif ($mode == 'contact') {
+			$sql .= natural_search(array('s.lastname', 's.firstname', 's.town', 'so.nom'), (string) $filters['search_name']);
+		} else {
+			$sql .= natural_search(array('s.lastname', 's.firstname', 's.societe', 's.town'), (string) $filters['search_name']);
+		}
+	}
 	if ($onlyid > 0) {
 		$sql .= " AND s.rowid = ".((int) $onlyid);
 	}
 	// Addresses never searched first (CASE because NULL values are sorted first by MySQL but last by PostgreSQL)
 	$sql .= " ORDER BY (CASE WHEN g.rowid IS NULL THEN 0 ELSE 1 END) ASC, g.rowid ASC, s.rowid ASC";
+	if (!empty($filters['limit'])) {
+		$sql .= $db->plimit((int) $filters['limit']);
+	}
 	return $sql;
 }
 
@@ -1670,11 +1697,117 @@ function openstreetmap_directions_link($lat, $lon, $morecss = '')
 }
 
 /**
+ *  Return the HTML of the link "Add to the route" of a marker, or '' when routes are disabled.
+ *  On a page without the panel of the route (map of a card), the stop is kept in the browser and the link then leads
+ *  to the map of all objects.
+ *
+ *  @param		string		$mode		'thirdparty', 'contact' or 'member'
+ *  @param		int			$id			Id of the object
+ *  @param		string		$name		Name shown in the route
+ *  @param		float		$lat		Latitude
+ *  @param		float		$lon		Longitude
+ *  @param		string		$address	Address shown in the route
+ *  @param		string		$morecss	More CSS classes for the link
+ *  @return		string					HTML
+ */
+function openstreetmap_route_add_link($mode, $id, $name, $lat, $lon, $address = '', $morecss = '')
+{
+	global $langs;
+
+	dol_include_once('/openstreetmap/lib/routing.lib.php');
+	if (!openstreetmap_routes_enabled()) {
+		return '';
+	}
+	$langs->load("openstreetmap@openstreetmap");
+	$out = '<a href="#" class="osm-route-add'.($morecss ? ' '.dol_escape_htmltag($morecss) : '').'" data-key="'.dol_escape_htmltag($mode.'-'.((int) $id)).'"';
+	$out .= ' data-type="'.dol_escape_htmltag($mode).'" data-id="'.((int) $id).'"';
+	$out .= ' data-name="'.dol_escape_htmltag($name).'" data-address="'.dol_escape_htmltag($address).'"';
+	$out .= ' data-lat="'.sprintf('%.6F', (float) $lat).'" data-lon="'.sprintf('%.6F', (float) $lon).'"';
+	$out .= ' data-start="'.dol_escape_htmltag(openstreetmap_directions_start()).'" data-added="'.dol_escape_htmltag($langs->trans("OpenStreetMapRouteAdded")).'"';
+	$out .= ' data-open="'.dol_escape_htmltag($langs->trans("OpenStreetMapRouteOpenMap")).'" data-mapurl="'.dol_escape_htmltag(dol_buildpath('/openstreetmap/maps_all.php', 1).'?mode='.urlencode($mode)).'">';
+	$out .= '<span class="fa fa-plus-circle paddingright"></span>'.dol_escape_htmltag($langs->trans("OpenStreetMapRouteAdd")).'</a>';
+	return $out;
+}
+
+/**
+ *  Return the settings of the routes for js/osmroute.js
+ *
+ *  @param		DoliDB		$db			Database handler
+ *  @return		array<string,mixed>		Settings
+ */
+function openstreetmap_route_jsconfig($db)
+{
+	global $conf, $langs;
+
+	dol_include_once('/openstreetmap/lib/routing.lib.php');
+	$langs->load("openstreetmap@openstreetmap");
+	$company = array('address' => openstreetmap_company_address(), 'lat' => null, 'lon' => null);
+	if ($company['address'] !== '') {
+		$point = openstreetmap_company_point($db, 1);	// Stored coordinates only: the page never waits for a service
+		if (isset($point['lat'])) {
+			$company['lat'] = (float) $point['lat'];
+			$company['lon'] = (float) $point['lon'];
+		}
+	}
+	$layout = (isset($conf->browser) && !empty($conf->browser->layout)) ? $conf->browser->layout : 'classic';
+	$keys = array(
+		'route' => 'OpenStreetMapRoute', 'start' => 'OpenStreetMapRouteStart', 'startcompany' => 'OpenStreetMapDirectionsFromCompany',
+		'startdevice' => 'OpenStreetMapRouteStartDevice', 'startaddress' => 'OpenStreetMapRouteStartAddress', 'end' => 'OpenStreetMapRouteEnd',
+		'endlast' => 'OpenStreetMapRouteEndLast', 'endstart' => 'OpenStreetMapRouteRoundTrip', 'endaddress' => 'OpenStreetMapRouteEndAddress',
+		'finish' => 'OpenStreetMapRouteFinish', 'change' => 'OpenStreetMapRouteChange', 'cancel' => 'Cancel',
+		'searchph' => 'OpenStreetMapRouteSearch', 'searchstart' => 'OpenStreetMapRouteSearchStart', 'searchend' => 'OpenStreetMapRouteSearchEnd',
+		'searching' => 'OpenStreetMapRouteSearching', 'noresult' => 'OpenStreetMapRouteNoResult', 'enterhint' => 'OpenStreetMapRoutePressEnter',
+		'objects' => 'OpenStreetMapRouteObjects', 'places' => 'OpenStreetMapRoutePlaces', 'locating' => 'OpenStreetMapRouteLocating',
+		'addvisibletitle' => 'OpenStreetMapRouteAddVisibleDesc', 'addvisible1' => 'OpenStreetMapRouteAddVisible1', 'addvisiblenone' => 'OpenStreetMapRouteAddVisibleNone',
+		'pick' => 'OpenStreetMapRoutePick', 'pickstop' => 'OpenStreetMapRoutePickStop', 'pickhint' => 'OpenStreetMapRoutePickHint',
+		'show' => 'OpenStreetMapRouteShow', 'optimize' => 'OpenStreetMapRouteOptimize', 'optimizetitle' => 'OpenStreetMapRouteOptimizeDesc',
+		'optimized' => 'OpenStreetMapRouteOptimized', 'approx' => 'OpenStreetMapRouteApproximate', 'working' => 'OpenStreetMapRouteWorking',
+		'clear' => 'OpenStreetMapRouteClear', 'up' => 'OpenStreetMapRouteUp', 'down' => 'OpenStreetMapRouteDown', 'remove' => 'OpenStreetMapRouteRemove',
+		'drag' => 'OpenStreetMapRouteDrag', 'hint' => 'OpenStreetMapRouteHint', 'nogps' => 'OpenStreetMapRouteNoPosition',
+		'nocompany' => 'OpenStreetMapRouteNoCompanyPoint', 'nostart' => 'OpenStreetMapRouteNoStart', 'needplaces' => 'OpenStreetMapRouteNeedPlaces',
+		'needstops' => 'OpenStreetMapRouteNeedStops', 'unavailable' => 'OpenStreetMapRouteUnavailable', 'toomany' => 'OpenStreetMapRouteTooMany',
+		'fold' => 'OpenStreetMapRouteFold', 'unfold' => 'OpenStreetMapRouteUnfold',
+		'err_NO_ROUTE' => 'OpenStreetMapRouteNoRoute', 'err_TOO_MANY_POINTS' => 'OpenStreetMapRouteTooMany', 'err_DISABLED' => 'OpenStreetMapRouteDisabled',
+		'err_FORBIDDEN' => 'OpenStreetMapRouteForbidden', 'err_SESSION' => 'OpenStreetMapGeocodingSessionLost',
+	);
+	$txt = array();
+	foreach ($keys as $key => $langkey) {
+		$txt[$key] = $langs->transnoentitiesnoconv($langkey);
+	}
+	// Placeholders replaced by the script
+	$txt['stops'] = $langs->transnoentitiesnoconv("OpenStreetMapRouteStops", '__N__');
+	$txt['addedn'] = $langs->transnoentitiesnoconv("OpenStreetMapRouteAddedN", '__N__');
+	$txt['addvisible'] = $langs->transnoentitiesnoconv("OpenStreetMapRouteAddVisibleN", '__N__');
+	$txt['addvisibletoomany'] = $langs->transnoentitiesnoconv("OpenStreetMapRouteAddVisibleTooMany", '__N__', '__MAX__');
+	$txt['pickadded'] = $langs->transnoentitiesnoconv("OpenStreetMapRoutePickAdded", '__NAME__', '__N__');
+	$txt['pickremoved'] = $langs->transnoentitiesnoconv("OpenStreetMapRoutePickRemoved", '__NAME__');
+	$txt['notlocated'] = $langs->transnoentitiesnoconv("OpenStreetMapRouteNotLocated", '__NAME__');
+	$txt['continuelast'] = $langs->transnoentitiesnoconv("OpenStreetMapRouteContinue", '__NAME__');
+
+	return array(
+		'start' => openstreetmap_directions_start(),
+		'company' => $company,
+		'mobile' => in_array($layout, array('phone', 'tablet')),
+		'geocodeurl' => dol_buildpath('/openstreetmap/ajax/geocode.php', 1),
+		'routeurl' => dol_buildpath('/openstreetmap/ajax/route.php', 1),
+		'cardurls' => array(
+			'thirdparty' => DOL_URL_ROOT.'/societe/card.php?socid=',
+			'contact' => DOL_URL_ROOT.'/contact/card.php?id=',
+			'member' => DOL_URL_ROOT.'/adherents/card.php?rowid=',
+		),
+		'token' => currentToken(),
+		'addvisiblemax' => max(1, getDolGlobalInt('OPENSTREETMAP_ROUTE_ADD_VISIBLE_MAX', 25)),	// Not a whole town at once
+		'maxplaces' => OPENSTREETMAP_ROUTE_MAX_PLACES,
+		'txt' => $txt,
+	);
+}
+
+/**
  *  Return the HTML of the popup of a marker on the map of all objects (all values escaped)
  *
  *  @param		string		$mode		'thirdparty', 'contact' or 'member'
  *  @param		object		$obj		Row of openstreetmap_list_sql()
- *  @param		?float		$lat		Latitude of the marker, for the link "Directions" (null = no link)
+ *  @param		?float		$lat		Latitude of the marker, for the links "Directions" and "Add to the route" (null = no link)
  *  @param		?float		$lon		Longitude of the marker
  *  @return		string					HTML
  */
@@ -1696,9 +1829,12 @@ function openstreetmap_list_popup($mode, $obj, $lat = null, $lon = null)
 		$popup .= '<br>'.dol_escape_htmltag($obj->email);
 	}
 	if ($lat !== null && $lon !== null) {
-		$directions = openstreetmap_directions_link((float) $lat, (float) $lon);
-		if ($directions !== '') {
-			$popup .= '<br>'.$directions;
+		$links = array_filter(array(
+			openstreetmap_directions_link((float) $lat, (float) $lon),
+			openstreetmap_route_add_link($mode, (int) $obj->id, openstreetmap_list_name($obj), (float) $lat, (float) $lon, openstreetmap_list_address($obj)),
+		));
+		if (count($links)) {
+			$popup .= '<br>'.implode(' &nbsp; ', $links);
 		}
 	}
 	return $popup;

@@ -31,12 +31,13 @@ if (! $res) die("Include of main fails");
 
 require_once DOL_DOCUMENT_ROOT."/core/lib/admin.lib.php";
 dol_include_once("/openstreetmap/lib/openstreetmap.lib.php");
+dol_include_once("/openstreetmap/lib/routing.lib.php");
 
 if (!$user->admin) {
 	accessforbidden();
 }
 
-$langs->loadLangs(array("admin", "other", "openstreetmap@openstreetmap"));
+$langs->loadLangs(array("admin", "other", "errors", "openstreetmap@openstreetmap"));
 
 $action = GETPOST('action', 'aZ09');
 $actionsave = GETPOST('save', 'alpha');
@@ -76,13 +77,22 @@ if ($actionsave) {
 	$res+=dolibarr_set_const($db, 'OPENSTREETMAP_MAP_VIEW', (array_key_exists($mapview, openstreetmap_map_view_choices()) ? $mapview : 'city'), 'chaine', 0, '', $conf->entity);
 	$level = GETPOSTINT('OPENSTREETMAP_MUNICIPALITY_LEVEL');
 	$res+=($level >= 3 && $level <= 11 ? dolibarr_set_const($db, 'OPENSTREETMAP_MUNICIPALITY_LEVEL', (string) $level, 'chaine', 0, '', $conf->entity) : (dolibarr_del_const($db, 'OPENSTREETMAP_MUNICIPALITY_LEVEL', $conf->entity) >= 0 ? 1 : 0));
+	// Routing server: an URL in https, or "none"; empty = default server
+	$routingurl = trim(GETPOST('OPENSTREETMAP_ROUTING_URL', 'alphanohtml'));
+	if ($routingurl !== '' && dol_strtolower($routingurl) != 'none' && !preg_match('/^https:\/\/[^\s\'"<>]+$/i', $routingurl)) {
+		setEventMessages($langs->trans("OpenStreetMapErrorUrlMustBeHttps", 'OPENSTREETMAP_ROUTING_URL'), null, 'errors');
+	} elseif ($routingurl === '') {
+		$res+=(dolibarr_del_const($db, 'OPENSTREETMAP_ROUTING_URL', $conf->entity) >= 0 ? 1 : 0);
+	} else {
+		$res+=dolibarr_set_const($db, 'OPENSTREETMAP_ROUTING_URL', $routingurl, 'chaine', 0, '', $conf->entity);
+	}
 
-	if ($res == 5) {
+	if ($res == 6) {
 		$db->commit();
 		setEventMessages($langs->trans("SetupSaved"), null, 'mesgs');
-		// Company and limits of the first view: searched now, so the map never waits for them
+		// Company (start of the routes) and limits of the first view: searched now, so the map never waits for them
 		$mapview = getDolGlobalString('OPENSTREETMAP_MAP_VIEW', 'city');
-		if ($mapview != 'all') {
+		if ($mapview != 'all' || (openstreetmap_routes_enabled() && getDolGlobalString('OPENSTREETMAP_DIRECTIONS_FROM', 'auto') != 'device')) {
 			$companypoint = openstreetmap_company_point($db, 0);
 			if (isset($companypoint['lat']) && $mapview == 'country') {
 				openstreetmap_country_bbox($mysoc->country_code, (float) $companypoint['lat'], (float) $companypoint['lon'], 0);
@@ -196,6 +206,26 @@ print $form->selectarray('OPENSTREETMAP_DIRECTIONS_FROM', array(
 	'device' => $langs->trans("OpenStreetMapDirectionsFromDevice"),
 ), getDolGlobalString('OPENSTREETMAP_DIRECTIONS_FROM', 'auto'), 0, 0, 0, '', 0, 0, 0, '', 'minwidth200');
 print ' <span class="opacitymedium small">'.$langs->trans("OpenStreetMapDirectionsFromDesc").'</span>';
+print '<br>';
+
+// Routing server: line, distance and best order of the routes
+print $langs->trans("OpenStreetMapRoutingUrl").': ';
+print '<input class="flat minwidth300" name="OPENSTREETMAP_ROUTING_URL" value="'.dol_escape_htmltag(GETPOSTISSET('OPENSTREETMAP_ROUTING_URL') ? GETPOST('OPENSTREETMAP_ROUTING_URL', 'alphanohtml') : getDolGlobalString('OPENSTREETMAP_ROUTING_URL')).'" placeholder="https://routing.openstreetmap.de/routed-car">';
+print '<br><span class="opacitymedium small">'.$langs->trans("OpenStreetMapRoutingUrlDesc").'</span>';
+
+// Routes start from the company: show if it is located
+if (openstreetmap_routes_enabled() && getDolGlobalString('OPENSTREETMAP_DIRECTIONS_FROM', 'auto') != 'device') {
+	$companypoint = openstreetmap_company_point($db, 1);
+	print '<br><span class="opacitymedium small">'.$langs->trans("OpenStreetMapCompanyLocation").': ';
+	if (isset($companypoint['lat'])) {
+		print $langs->trans("OpenStreetMapCompanyLocated", sprintf('%.5F', $companypoint['lat']), sprintf('%.5F', $companypoint['lon']));
+	} elseif (isset($companypoint['error']) && $companypoint['error'] == 'NO_ADDRESS') {
+		print $langs->trans("OpenStreetMapCompanyNoAddress");
+	} else {
+		print $langs->trans("OpenStreetMapCompanyNotLocated");
+	}
+	print '</span>';
+}
 
 print '</div>';
 
