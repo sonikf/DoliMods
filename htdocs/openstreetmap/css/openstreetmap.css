@@ -182,3 +182,63 @@ html.osm-map-fullwindow-on body {
 	}
 }
 
+/* Map of the events and interventions: one color per user, the hour in the marker */
+.osm-evt-icon {
+	background: transparent;
+	border: none;
+}
+.osm-evt {
+	position: absolute;
+	transform: translate(-50%, -100%);
+	padding: 2px 6px;
+	border-radius: 10px;
+	border: 2px solid #fff;
+	color: #fff;
+	font-size: 11px;
+	font-weight: bold;
+	white-space: nowrap;
+	box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+}
+.osm-evt.osm-evt-done {
+	opacity: 0.6;
+}
+.osm-evt .fa {
+	font-size: 10px;
+}
+.osm-evt-dot {
+	display: inline-block;
+	width: 10px;
+	height: 10px;
+	margin-right: 4px;
+	border-radius: 50%;
+	vertical-align: middle;
+	border: 1px solid rgba(0, 0, 0, 0.2);
+}
+.osm-events-legend {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px 14px;
+	margin: 6px 0;
+}
+.osm-events-user {
+	white-space: nowrap;
+	cursor: pointer;
+}
+.osm-events-user input {
+	vertical-align: middle;
+	margin-right: 4px;
+}
+.osm-events-lines {
+	margin-left: auto;
+}
+.osm-evt.osm-evt-none {
+	border-style: dashed;
+}
+.osm-evt.osm-evt-selected {
+	outline: 3px solid #f59e0b;
+	outline-offset: 1px;
+}
+.osm-events-none {
+	font-style: italic;
+}
+
