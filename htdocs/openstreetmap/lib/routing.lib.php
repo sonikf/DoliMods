@@ -16,7 +16,8 @@
 /**
  *	\file			htdocs/openstreetmap/lib/routing.lib.php
  *  \ingroup		openstreetmap
- *  \brief			Routes with several stops: routing server (OSRM), order of the stops, search of places, saved routes
+ *  \brief			Routes with several stops: routing server (OSRM), order of the stops, search of places, saved routes,
+ *  				events of the visits
  *
  *  The routing server is called by Dolibarr, never by the browser: answers are cached, and requests to the public
  *  server are paced (https://fossgis.de/arbeitsgruppen/osm-server/nutzungsbedingungen/).
@@ -876,4 +877,119 @@ function openstreetmap_route_phones($db, $route)
 		$db->free($resql);
 	}
 	return $phones;
+}
+
+
+/**
+ *  Return the hours of the visits of a route, one after the other from $start: drive from the previous place (as
+ *  saved), pause between 2 visits, time of each visit. The drive through a stop not visited is added to the next one.
+ *
+ *  @param		OpenStreetMapRoute	$route		Route with its stops
+ *  @param		int					$start		Start of the route (timestamp)
+ *  @param		array<int,int>		$visits		Minutes of the visit per position of stop
+ *  @param		array<int,int>		$included	1 = visit the stop, per position of stop
+ *  @param		int					$buffer		Minutes of pause between 2 visits
+ *  @return		array<int,array{line:OpenStreetMapRouteLine,start:int,end:int,drive:int}>
+ */
+function openstreetmap_route_schedule($route, $start, $visits, $included, $buffer)
+{
+	$schedule = array();
+	$time = (int) $start;
+	$carry = 0;
+	$first = true;
+	$knownstart = ($route->start_lat !== null && $route->start_lat !== '');
+	foreach ($route->lines as $i => $line) {
+		$pos = (int) $line->position;
+		$leg = (($i > 0 || $knownstart) ? (int) round((float) $line->leg_duration) : 0);
+		if (empty($included[$pos])) {
+			$carry += $leg;
+			continue;
+		}
+		$drive = $leg + $carry;
+		$carry = 0;
+		$time += $drive + ($first ? 0 : $buffer * 60);
+		$minutes = isset($visits[$pos]) ? (int) $visits[$pos] : 30;
+		$schedule[] = array('line' => $line, 'start' => $time, 'end' => $time + $minutes * 60, 'drive' => $drive);
+		$time += $minutes * 60;
+		$first = false;
+	}
+	return $schedule;
+}
+
+/**
+ *  Return the events created for the visits of a route (ref_ext "osmroute-<route>-<stop>") that the user may see
+ *
+ *  @param		DoliDB				$db			Database handler
+ *  @param		OpenStreetMapRoute	$route		Route
+ *  @return		array<int,array{id:int,label:string,start:int,end:int,percent:int,owner:string}>
+ */
+function openstreetmap_route_events($db, $route)
+{
+	global $user;
+
+	$events = array();
+	if (!isModEnabled('agenda') || !$user->hasRight('agenda', 'myactions', 'read')) {
+		return $events;
+	}
+	$sql = "SELECT a.id, a.label, a.datep, a.datep2, a.percent, u.firstname, u.lastname, u.login";
+	$sql .= " FROM ".$db->prefix()."actioncomm as a";
+	$sql .= " LEFT JOIN ".$db->prefix()."user as u ON u.rowid = a.fk_user_action";
+	$sql .= " WHERE a.entity IN (".getEntity('agenda').")";
+	$sql .= " AND a.ref_ext LIKE 'osmroute-".((int) $route->id)."-%'";
+	if (!$user->hasRight('agenda', 'allactions', 'read')) {
+		$sql .= " AND (a.fk_user_action = ".((int) $user->id)." OR a.id IN (SELECT ar.fk_actioncomm FROM ".$db->prefix()."actioncomm_resources as ar WHERE ar.element_type = 'user' AND ar.fk_element = ".((int) $user->id)."))";
+	}
+	$sql .= " ORDER BY a.datep ASC, a.id ASC";
+	$sql .= $db->plimit(OPENSTREETMAP_ROUTE_MAX_PLACES * 5);
+	$resql = $db->query($sql);
+	if (!$resql) {
+		dol_syslog("openstreetmap_route_events: ".$db->lasterror(), LOG_ERR);
+		return $events;
+	}
+	while ($obj = $db->fetch_object($resql)) {
+		$events[] = array(
+			'id' => (int) $obj->id,
+			'label' => (string) $obj->label,
+			'start' => (int) $db->jdate($obj->datep),
+			'end' => (int) $db->jdate($obj->datep2 ?: $obj->datep),
+			'percent' => (int) $obj->percent,
+			'owner' => trim($obj->firstname.' '.$obj->lastname) ?: (string) $obj->login,
+		);
+	}
+	$db->free($resql);
+	return $events;
+}
+
+/**
+ *  Return the list of the types of events that a user can choose (the types of the agenda, not the automatic ones)
+ *
+ *  @param		DoliDB		$db			Database handler
+ *  @param		string		$htmlname	Name of the field
+ *  @param		string		$selected	Code of the type selected
+ *  @return		string					HTML
+ */
+function openstreetmap_route_event_type_select($db, $htmlname, $selected)
+{
+	require_once DOL_DOCUMENT_ROOT.'/core/class/html.formactions.class.php';
+	$formactions = new FormActions($db);
+	return (string) $formactions->select_type_actions($selected, $htmlname, 'systemauto', 0, 1, 0, 1, 'minwidth200');
+}
+
+/**
+ *  Return if a code of type of event exists and is active (not an automatic type)
+ *
+ *  @param		DoliDB		$db			Database handler
+ *  @param		string		$code		Code of the type
+ *  @return		bool
+ */
+function openstreetmap_route_event_type_ok($db, $code)
+{
+	$sql = "SELECT id FROM ".$db->prefix()."c_actioncomm WHERE active = 1 AND type <> 'systemauto' AND code = '".$db->escape($code)."'";
+	$sql .= $db->plimit(1);
+	$resql = $db->query($sql);
+	$ok = ($resql && $db->num_rows($resql) > 0);
+	if ($resql) {
+		$db->free($resql);
+	}
+	return $ok;
 }
