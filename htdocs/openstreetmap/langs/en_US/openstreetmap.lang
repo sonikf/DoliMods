@@ -177,6 +177,24 @@ OpenStreetMapToolSearch=Search a marker by name
 OpenStreetMapToolSearchPlaceholder=Name or address of a marker
 OpenStreetMapToolSearchNone=No marker found
 OpenStreetMapToolSearchMore=and %s more: type more letters
+# Map of the events and interventions
+OpenStreetMapEventsMap=Map of events and interventions
+OpenStreetMapEventsThisWeek=This week
+OpenStreetMapEventsNextWeek=Next week
+OpenStreetMapEventsCustom=Dates...
+OpenStreetMapEventsPeriod=From %s to %s
+OpenStreetMapEventsCount=%s events and interventions
+OpenStreetMapEventsMax=only the first %s are shown
+OpenStreetMapEventsPlace=On the map
+OpenStreetMapEventsOnMap=On the map
+OpenStreetMapEventsLocating=Locating...
+OpenStreetMapEventsNoAddress=no address (no third party or contact with an address)
+OpenStreetMapEventsNotLocatedNow=The address could not be located now (service not available)
+OpenStreetMapEventsNone=No event or intervention in this period.
+OpenStreetMapEventsLines=Route of the day of each user (in the order of the hours)
+OpenStreetMapEventsAllDay=All day
+OpenStreetMapEventsNotAssigned=Not assigned
+OpenStreetMapEventsAssignees=Assigned to
 # Routes with several stops
 OpenStreetMapRoute=Route
 OpenStreetMapRouteStops=%s stops

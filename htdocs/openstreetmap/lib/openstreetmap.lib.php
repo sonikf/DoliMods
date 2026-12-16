@@ -1043,7 +1043,7 @@ function openstreetmap_photon_parse($data, $countrycode)
  *  @param		User		$user		User
  *  @param		string		$mode		'thirdparty', 'contact' or 'member'
  *  @param		array<string,mixed>	$filters	Filters: socid, search_sale, search_tag_customer, search_tag_member,
- *  											search_customer, search_supplier, search_status, search_state, search_name, limit
+ *  											search_customer, search_supplier, search_status, search_state, search_name, only_ids, limit
  *  @param		int			$onlyid		Id of one object to return, or 0 for all
  *  @return		string					SQL request
  */
@@ -1137,6 +1137,10 @@ function openstreetmap_list_sql($db, $user, $mode, $filters, $onlyid = 0)
 	}
 	if ($onlyid > 0) {
 		$sql .= " AND s.rowid = ".((int) $onlyid);
+	}
+	if (isset($filters['only_ids']) && is_array($filters['only_ids'])) {
+		$onlyids = array_filter(array_map('intval', $filters['only_ids']));
+		$sql .= " AND s.rowid IN (".(count($onlyids) ? $db->sanitize(implode(',', $onlyids)) : "0").")";
 	}
 	// Addresses never searched first (CASE because NULL values are sorted first by MySQL but last by PostgreSQL)
 	$sql .= " ORDER BY (CASE WHEN g.rowid IS NULL THEN 0 ELSE 1 END) ASC, g.rowid ASC, s.rowid ASC";

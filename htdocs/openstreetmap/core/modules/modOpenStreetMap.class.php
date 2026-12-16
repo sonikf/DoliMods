@@ -165,6 +165,37 @@ class modOpenStreetMap extends DolibarrModules
 			'user' => 0
 		);
 		$r++;
+		// Map of the events and interventions of a period, per user (menus Agenda and Interventions)
+		$this->menu[$r] = array(
+			'fk_menu' => 'fk_mainmenu=agenda',
+			'type' => 'left',
+			'titre' => 'OpenStreetMapEventsMap',
+			'mainmenu' => 'agenda',
+			'leftmenu' => 'openstreetmap_events',
+			'url' => '/openstreetmap/maps_events.php',
+			'langs' => 'openstreetmap@openstreetmap',
+			'position' => 1200,
+			'enabled' => 'isModEnabled("openstreetmap") && isModEnabled("agenda")',
+			'perms' => '$user->hasRight("agenda", "myactions", "read")',
+			'target' => '',
+			'user' => 0
+		);
+		$r++;
+		$this->menu[$r] = array(
+			'fk_menu' => 'fk_mainmenu=commercial,fk_leftmenu=ficheinter',
+			'type' => 'left',
+			'titre' => 'OpenStreetMapEventsMap',
+			'mainmenu' => 'commercial',
+			'leftmenu' => 'openstreetmap_interventions',
+			'url' => '/openstreetmap/maps_events.php?show_events=0&show_interventions=1&filtered=1',
+			'langs' => 'openstreetmap@openstreetmap',
+			'position' => 1200,
+			'enabled' => 'isModEnabled("openstreetmap") && (isModEnabled("intervention") || isModEnabled("ficheinter"))',
+			'perms' => '$user->hasRight("ficheinter", "lire")',
+			'target' => '',
+			'user' => 0
+		);
+		$r++;
 	}
 
 	/**
