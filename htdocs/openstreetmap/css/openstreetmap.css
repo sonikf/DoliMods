@@ -473,6 +473,9 @@ a.osm-route-link {
 	text-decoration: underline;
 	cursor: pointer;
 }
+.osm-route-parts {
+	margin-top: 6px;
+}
 .osm-route-message {
 	margin-top: 6px;
 }

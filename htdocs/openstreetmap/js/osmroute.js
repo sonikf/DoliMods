@@ -5,7 +5,7 @@
 
 	var STORE = "osm_route";
 	var current = null;	/* Route of the page, when the page has the panel */
-	var getPosition = window.OsmDirections.getPosition, coord = window.OsmDirections.coord;
+	var getPosition = window.OsmDirections.getPosition, coord = window.OsmDirections.coord, openLater = window.OsmDirections.openLater;
 
 	function isPoint(p) {
 		return !!p && p.lat !== null && p.lon !== null && p.lat !== undefined && p.lon !== undefined && isFinite(p.lat) && isFinite(p.lon);
@@ -20,6 +20,18 @@
 			e.textContent = text;
 		}
 		return e;
+	}
+
+	function isIOS() {
+		return /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+	}
+
+	/* Link that opens the navigation app of the phone to a place */
+	function navigationUrl(p, name) {
+		if (isIOS()) {
+			return "https://maps.apple.com/?daddr=" + coord(p) + "&dirflg=d";
+		}
+		return "geo:" + coord(p) + "?q=" + coord(p) + "(" + encodeURIComponent(name || "") + ")";
 	}
 
 	/* Decode a line "encoded polyline" (precision 5, format of OSRM) into [[lat, lon], ...] */
@@ -62,6 +74,10 @@
 		}
 		var min = Math.round(s / 60);
 		return min >= 60 ? Math.floor(min / 60) + " h " + ("0" + (min % 60)).slice(-2) : min + " min";
+	}
+
+	function xml(s) {
+		return String(s === undefined || s === null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 	}
 
 	/* ---------- State of the route, kept in the browser between pages ---------- */
@@ -187,6 +203,7 @@
 		}
 		this.message = "";
 		this.messagecss = "";
+		this.parts = [];
 		this.busy = false;
 		this.search = {target: "stop", items: [], active: -1, timer: null, seq: 0, q: "", info: ""};
 		this.layer = (this.map && window.L) ? window.L.layerGroup().addTo(this.map) : null;
@@ -253,6 +270,7 @@
 
 	Route.prototype.changed = function() {
 		this.state.result = null;
+		this.parts = [];
 		this.message = "";
 		this.save();
 		this.render();
@@ -341,8 +359,10 @@
 
 	/* ---------- Places of the route ---------- */
 
-	/* Start of the route: {lat, lon, label}, or null (start at the first stop) with a message */
-	Route.prototype.resolveStart = function(done) {
+	/* Start of the route: {lat, lon, label}, {text} (address of the company, for a planner that takes addresses),
+	 * {current: true} (Google Maps uses the position it knows) or null (start at the first stop), with a message.
+	 * forplanner: name of the planner, or "" for the routing server. */
+	Route.prototype.resolveStart = function(forplanner, done) {
 		var cfg = this.cfg, txt = this.txt, start = this.state.start;
 		if (start.type === "address") {
 			done(isPoint(start) ? {lat: start.lat, lon: start.lon, label: start.label} : null, isPoint(start) ? "" : txt.nostart);
@@ -353,6 +373,8 @@
 				if (pos) {
 					pos.label = txt.startdevice;
 					done(pos, "");
+				} else if (forplanner === "google") {
+					done({current: true}, "");
 				} else {
 					done(null, txt.nogps);
 				}
@@ -363,8 +385,16 @@
 			done(null, txt.nocompany);
 			return;
 		}
+		if (forplanner === "google") {
+			done({text: cfg.company.address}, "");	/* Google Maps shows an address better than coordinates */
+			return;
+		}
 		if (isPoint(cfg.company)) {
 			done({lat: cfg.company.lat, lon: cfg.company.lon, label: cfg.company.address}, "");
+			return;
+		}
+		if (forplanner === "graphhopper") {
+			done({text: cfg.company.address}, "");
 			return;
 		}
 		/* Locate the company once (stored for the next times) */
@@ -388,7 +418,7 @@
 	Route.prototype.endPoint = function(start) {
 		var end = this.state.end;
 		if (end.type === "start") {
-			return start || null;
+			return (start && !start.current) ? start : null;
 		}
 		if (end.type === "address" && isPoint(end)) {
 			return {lat: end.lat, lon: end.lon, label: end.label};
@@ -441,7 +471,7 @@
 			return;
 		}
 		this.setBusy(true, txt.working);
-		this.resolveStart(function(start, startmessage) {
+		this.resolveStart("", function(start, startmessage) {
 			var end = self.endPoint(start);
 			var places = self.places(start, end);
 			if (places.length < 2) {
@@ -474,7 +504,7 @@
 			return;
 		}
 		this.setBusy(true, txt.working);
-		this.resolveStart(function(start, startmessage) {
+		this.resolveStart("", function(start, startmessage) {
 			var endmode = "free", end = null;
 			if (self.state.end.type === "start" && start) {
 				endmode = "start";
@@ -501,6 +531,7 @@
 					return;
 				}
 				self.state.stops = ordered;
+				self.parts = [];
 				if (data.route && typeof data.route === "object" && !data.route.error) {
 					data.route.approximate = data.approximate;
 					self.storeResult(data.route, start, self.endPoint(start));
@@ -514,6 +545,138 @@
 				self.draw(true);
 			});
 		});
+	};
+
+	/* ---------- Planners (external sites) ---------- */
+
+	/* Split the places in parts of at most max places, each part starting where the previous one ends.
+	 * implicitfirst: the planner adds a start itself, which takes one place in the first part. */
+	function splitParts(places, max, implicitfirst) {
+		if (!max || places.length + (implicitfirst ? 1 : 0) <= max) {
+			return [places];
+		}
+		var parts = [], i = 0;
+		for (;;) {
+			var size = (i === 0 && implicitfirst) ? max - 1 : max;
+			parts.push(places.slice(i, i + size));
+			if (i + size >= places.length) {
+				break;
+			}
+			i += size - 1;	/* The next part starts at the last place of this one */
+		}
+		return parts;
+	}
+
+	/* URLs of the route in a planner: several parts when the planner takes fewer places (cfg.plannermax) */
+	Route.prototype.urls = function(planner, start) {
+		var cfg = this.cfg, stops = this.state.stops.map(function(s) { return {lat: s.lat, lon: s.lon}; });
+		var places = stops.slice(0);
+		var explicitstart = !!start && !start.current;
+		if (explicitstart) {
+			places.unshift(start);
+		}
+		var end = this.endPoint(start);
+		if (end && !(end === start && !explicitstart)) {
+			places.push(end);
+		}
+		function loc(p) {
+			return p.text !== undefined ? p.text : coord(p);
+		}
+		var max = (cfg.plannermax && cfg.plannermax[planner]) ? Math.max(2, cfg.plannermax[planner]) : 0;
+		if (planner === "google") {
+			return splitParts(places, max, !explicitstart).map(function(part, n) {
+				part = part.slice(0);
+				var params = new URLSearchParams();
+				params.set("api", "1");
+				/* Without explicit start, Google uses the position of the device */
+				var first = (n === 0 && !explicitstart) ? null : part.shift();
+				if (first) {
+					params.set("origin", loc(first));
+				}
+				var dest = part.pop() || first;
+				params.set("destination", loc(dest));
+				if (part.length) {
+					params.set("waypoints", part.map(loc).join("|"));
+				}
+				params.set("travelmode", "driving");
+				return "https://www.google.com/maps/dir/?" + params.toString();
+			});
+		}
+		if (planner === "graphhopper") {
+			return splitParts(places, max, !explicitstart).map(function(part, n) {
+				var q = new URLSearchParams();
+				if (n === 0 && !explicitstart) {
+					q.append("point", "");	/* Empty start: GraphHopper lets the user type it */
+				}
+				part.forEach(function(p) { q.append("point", loc(p)); });
+				q.append("profile", "car");
+				return "https://graphhopper.com/maps/?" + q.toString();
+			});
+		}
+		var q = new URLSearchParams();
+		if (!explicitstart && places.length === 1) {
+			q.append("loc", "");	/* Empty start: OSRM lets the user choose it */
+		}
+		places.forEach(function(p) { q.append("loc", coord(p)); });
+		return ["https://map.project-osrm.org/?" + q.toString()];
+	};
+
+	Route.prototype.open = function(planner) {
+		var self = this;
+		if (!this.state.stops.length) {
+			return;
+		}
+		var go = openLater();
+		this.resolveStart(planner, function(start, message) {
+			var urls = self.urls(planner, start);
+			self.parts = urls.length > 1 ? urls : [];
+			self.partsplanner = planner;
+			self.message = message;
+			self.messagecss = "";
+			self.render();
+			go(urls[0]);
+		});
+	};
+
+	/* GPX file of the route: places as route points, and the line when computed */
+	Route.prototype.gpx = function() {
+		var state = this.state, result = state.result, name = this.txt.route;
+		var out = '<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Dolibarr OpenStreetMap" xmlns="http://www.topografix.com/GPX/1/1">\n';
+		out += "<metadata><name>" + xml(name) + "</name></metadata>\n";
+		state.stops.forEach(function(s) {
+			out += '<wpt lat="' + s.lat.toFixed(6) + '" lon="' + s.lon.toFixed(6) + '"><name>' + xml(s.name) + "</name>" + (s.address ? "<desc>" + xml(s.address) + "</desc>" : "") + "</wpt>\n";
+		});
+		var places = state.stops.map(function(s) { return {lat: s.lat, lon: s.lon, label: s.name}; });
+		if (result && result.start) {
+			places.unshift(result.start);
+		}
+		if (result && result.end) {
+			places.push(result.end);
+		}
+		out += "<rte><name>" + xml(name) + "</name>\n";
+		places.forEach(function(p) {
+			out += '<rtept lat="' + Number(p.lat).toFixed(6) + '" lon="' + Number(p.lon).toFixed(6) + '"><name>' + xml(p.label) + "</name></rtept>\n";
+		});
+		out += "</rte>\n";
+		var line = result ? decodePolyline(result.geometry) : [];
+		if (line.length) {
+			out += "<trk><name>" + xml(name) + "</name><trkseg>\n";
+			line.forEach(function(p) {
+				out += '<trkpt lat="' + p[0].toFixed(5) + '" lon="' + p[1].toFixed(5) + '"/>\n';
+			});
+			out += "</trkseg></trk>\n";
+		}
+		out += "</gpx>\n";
+		var blob = new Blob([out], {type: "application/gpx+xml"});
+		var a = el("a");
+		a.href = URL.createObjectURL(blob);
+		a.download = (name.replace(/[^\w\-]+/g, "_").replace(/^_+|_+$/g, "") || "route") + ".gpx";
+		document.body.appendChild(a);
+		a.click();
+		setTimeout(function() {
+			URL.revokeObjectURL(a.href);
+			a.remove();
+		}, 1000);
 	};
 
 	/* ---------- Search of stops: third parties, contacts, members and addresses ---------- */
@@ -964,6 +1127,7 @@
 				cont.appendChild(this.button(txt.continuelast.replace("__NAME__", txt.stops.replace("__N__", this.last.stops.length)), "", function() {
 					self.state = self.last;
 					self.last = null;
+					self.parts = [];
 					self.message = "";
 					self.render();
 					self.draw(true);
@@ -975,6 +1139,19 @@
 			body.appendChild(this.renderActions());
 		}
 		body.appendChild(el("div", "osm-route-message small" + (this.messagecss === "error" ? " error" : " opacitymedium"), this.message));
+		if (this.parts.length > 1) {
+			var parts = el("div", "osm-route-parts small");
+			var planner = this.partsplanner || "google";
+			parts.appendChild(el("div", "opacitymedium", txt.parts.replace("__P__", this.cfg.planners[planner] || planner).replace("__N__", (this.cfg.plannermax && this.cfg.plannermax[planner]) || "")));
+			this.parts.forEach(function(url, i) {
+				var a = el("a", "osm-btn", txt.openpart.replace("__N__", i + 1));
+				a.href = url;
+				a.target = "_blank";
+				a.rel = "noopener noreferrer";
+				parts.appendChild(a);
+			});
+			body.appendChild(parts);
+		}
 		this.refreshVisible();
 		this.fitPanel();
 		if (focused || this.search.target !== "stop") {
@@ -1006,6 +1183,13 @@
 			}
 			line.appendChild(name);
 			var tools = el("span", "osm-route-tools");
+			if (self.cfg.mobile) {
+				var nav = el("a", "osm-route-btn");
+				nav.href = navigationUrl(s, s.name);
+				nav.title = txt.navigate;
+				nav.appendChild(el("span", "fa fa-location-arrow"));
+				tools.appendChild(nav);
+			}
 			tools.appendChild(self.button("↑", txt.up, function() { self.moveTo(i, i - 1); }, "osm-route-btn"));
 			tools.appendChild(self.button("↓", txt.down, function() { self.moveTo(i, i + 1); }, "osm-route-btn"));
 			tools.appendChild(self.button("✕", txt.remove, function() { stops.splice(i, 1); self.changed(); }, "osm-route-btn"));
@@ -1057,13 +1241,23 @@
 		return wrap;
 	};
 
-	/* Actions: show and order with the routing server, other actions (list) */
+	/* Actions: show and order with the routing server, open in a planner (list), other actions (list) */
 	Route.prototype.renderActions = function() {
-		var self = this, txt = this.txt;
+		var self = this, txt = this.txt, cfg = this.cfg;
 		var actions = el("div", "osm-route-actions");
-		actions.appendChild(this.button(txt.show, "", function() { self.compute(); }, "osm-btn osm-btn-primary osm-route-show", "fa-draw-polygon"));
-		actions.appendChild(this.button(txt.optimize, txt.optimizetitle, function() { self.optimize(); }, "osm-btn osm-route-optimize", "fa-random"));
+		if (cfg.routing) {
+			actions.appendChild(this.button(txt.show, "", function() { self.compute(); }, "osm-btn osm-btn-primary osm-route-show", "fa-draw-polygon"));
+			actions.appendChild(this.button(txt.optimize, txt.optimizetitle, function() { self.optimize(); }, "osm-btn osm-route-optimize", "fa-random"));
+		}
+		if (cfg.service) {
+			/* The planner of the setup first */
+			var planners = [cfg.service].concat(Object.keys(cfg.planners).filter(function(p) { return p !== cfg.service; }));
+			actions.appendChild(this.menu(txt.openinmenu, "fa-external-link-alt", planners.map(function(p) {
+				return {label: cfg.planners[p] || p, icon: "fa-directions", css: "osm-route-planner osm-route-planner-" + p, onclick: function() { self.open(p); }};
+			}), "osm-route-openin"));
+		}
 		actions.appendChild(this.menu("", "fa-ellipsis-h", [
+			{label: txt.gpx, icon: "fa-download", css: "osm-route-gpx", onclick: function() { self.gpx(); }},
 			{label: txt.clear, icon: "fa-eraser", css: "osm-route-clear", onclick: function() { self.clear(); }}
 		], "osm-route-more"));
 		return actions;
@@ -1196,6 +1390,7 @@
 	};
 
 	window.OsmDirections.Route = Route;
+	window.OsmDirections.navigationUrl = navigationUrl;
 	window.OsmDirections.decodePolyline = decodePolyline;
 	window.OsmDirections.fmtDistance = fmtDistance;
 	window.OsmDirections.fmtDuration = fmtDuration;

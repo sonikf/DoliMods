@@ -1585,6 +1585,23 @@ function openstreetmap_directions_service()
 }
 
 /**
+ *  Return the labels of the route planners
+ *
+ *  @return		array<string,string>	Label per planner
+ */
+function openstreetmap_directions_planners()
+{
+	global $langs;
+
+	$langs->load("openstreetmap@openstreetmap");
+	return array(
+		'osm' => $langs->transnoentitiesnoconv("OpenStreetMapDirectionsOsm"),
+		'graphhopper' => $langs->transnoentitiesnoconv("OpenStreetMapDirectionsGraphhopper"),
+		'google' => $langs->transnoentitiesnoconv("OpenStreetMapDirectionsGoogle"),
+	);
+}
+
+/**
  *  Return where directions start for the current user (OPENSTREETMAP_DIRECTIONS_FROM).
  *  'auto' (default): from the device on a phone or a tablet, from the company on a computer.
  *
@@ -1766,7 +1783,8 @@ function openstreetmap_route_jsconfig($db)
 		'drag' => 'OpenStreetMapRouteDrag', 'hint' => 'OpenStreetMapRouteHint', 'nogps' => 'OpenStreetMapRouteNoPosition',
 		'nocompany' => 'OpenStreetMapRouteNoCompanyPoint', 'nostart' => 'OpenStreetMapRouteNoStart', 'needplaces' => 'OpenStreetMapRouteNeedPlaces',
 		'needstops' => 'OpenStreetMapRouteNeedStops', 'unavailable' => 'OpenStreetMapRouteUnavailable', 'toomany' => 'OpenStreetMapRouteTooMany',
-		'fold' => 'OpenStreetMapRouteFold', 'unfold' => 'OpenStreetMapRouteUnfold',
+		'fold' => 'OpenStreetMapRouteFold', 'unfold' => 'OpenStreetMapRouteUnfold', 'openinmenu' => 'OpenStreetMapRouteOpenInMenu',
+		'gpx' => 'OpenStreetMapRouteGpx', 'navigate' => 'OpenStreetMapRouteNavigate',
 		'err_NO_ROUTE' => 'OpenStreetMapRouteNoRoute', 'err_TOO_MANY_POINTS' => 'OpenStreetMapRouteTooMany', 'err_DISABLED' => 'OpenStreetMapRouteDisabled',
 		'err_FORBIDDEN' => 'OpenStreetMapRouteForbidden', 'err_SESSION' => 'OpenStreetMapGeocodingSessionLost',
 	);
@@ -1783,8 +1801,13 @@ function openstreetmap_route_jsconfig($db)
 	$txt['pickremoved'] = $langs->transnoentitiesnoconv("OpenStreetMapRoutePickRemoved", '__NAME__');
 	$txt['notlocated'] = $langs->transnoentitiesnoconv("OpenStreetMapRouteNotLocated", '__NAME__');
 	$txt['continuelast'] = $langs->transnoentitiesnoconv("OpenStreetMapRouteContinue", '__NAME__');
+	$txt['openpart'] = $langs->transnoentitiesnoconv("OpenStreetMapRouteOpenPart", '__N__');
+	$txt['parts'] = $langs->transnoentitiesnoconv("OpenStreetMapRoutePartsN", '__P__', '__N__');
 
 	return array(
+		'service' => openstreetmap_directions_service(),
+		'planners' => openstreetmap_directions_planners(),
+		'routing' => (openstreetmap_routing_url() !== ''),
 		'start' => openstreetmap_directions_start(),
 		'company' => $company,
 		'mobile' => in_array($layout, array('phone', 'tablet')),
@@ -1796,6 +1819,8 @@ function openstreetmap_route_jsconfig($db)
 			'member' => DOL_URL_ROOT.'/adherents/card.php?rowid=',
 		),
 		'token' => currentToken(),
+		// Places per link of the planners (start and end included); longer routes open in parts
+		'plannermax' => array('google' => 10, 'graphhopper' => getDolGlobalInt('OPENSTREETMAP_GRAPHHOPPER_MAX_POINTS', 80)),
 		'addvisiblemax' => max(1, getDolGlobalInt('OPENSTREETMAP_ROUTE_ADD_VISIBLE_MAX', 25)),	// Not a whole town at once
 		'maxplaces' => OPENSTREETMAP_ROUTE_MAX_PLACES,
 		'txt' => $txt,

@@ -113,6 +113,9 @@ if ($action == 'search') {
 }
 
 if ($action == 'compute' || $action == 'optimize') {
+	if (openstreetmap_routing_url() === '') {
+		openstreetmap_route_answer(array('error' => 'DISABLED'));
+	}
 	$points = openstreetmap_routing_points(GETPOST('points', 'alphanohtml'));
 	if (!is_array($points)) {
 		openstreetmap_route_answer(array('error' => $points));

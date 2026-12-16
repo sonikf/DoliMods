@@ -47,7 +47,7 @@ function openstreetmap_route_user_allowed($user)
  */
 function openstreetmap_routes_enabled()
 {
-	return openstreetmap_routing_url() !== '';
+	return openstreetmap_routing_url() !== '' || openstreetmap_directions_service() !== '';
 }
 
 /**
