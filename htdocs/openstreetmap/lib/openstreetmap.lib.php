@@ -122,6 +122,7 @@ function openstreetmap_include_leaflet($withcluster = 0)
 	$out .= '<script src="'.$url.'/leaflet/leaflet.js"></script>'."\n";
 	$out .= '<link rel="stylesheet" href="'.openstreetmap_asset_url('/openstreetmap/css/openstreetmap.css').'">'."\n";
 	$out .= '<script src="'.openstreetmap_asset_url('/openstreetmap/js/osmmarkers.js').'"></script>'."\n";
+	$out .= '<script src="'.openstreetmap_asset_url('/openstreetmap/js/osmmaptools.js').'"></script>'."\n";
 	if ($withcluster) {
 		$out .= '<link rel="stylesheet" href="'.$url.'/markercluster/MarkerCluster.css">'."\n";
 		$out .= '<link rel="stylesheet" href="'.$url.'/markercluster/MarkerCluster.Default.css">'."\n";
@@ -1130,6 +1131,39 @@ function openstreetmap_list_name($obj)
 		return (string) $obj->name;
 	}
 	return trim((!empty($obj->societe) ? $obj->societe.' - ' : '').(isset($obj->firstname) ? $obj->firstname : '').' '.(isset($obj->lastname) ? $obj->lastname : ''));
+}
+
+/**
+ *  Return the address of an object of the map of all objects on one line (row of openstreetmap_list_sql())
+ *
+ *  @param		object		$obj		Row
+ *  @return		string					Address
+ */
+function openstreetmap_list_address($obj)
+{
+	return trim(str_replace(array("\r\n", "\r", "\n"), ', ', (string) dol_format_address($obj, 1, ', ')), ' ,');
+}
+
+/**
+ *  Return the texts of the tools of the maps (js/osmmaptools.js)
+ *
+ *  @return		array<string,string>
+ */
+function openstreetmap_maptools_txt()
+{
+	global $langs;
+
+	$langs->load("openstreetmap@openstreetmap");
+	$txt = array();
+	foreach (array(
+		'locate' => 'OpenStreetMapToolLocate', 'locatehttps' => 'OpenStreetMapToolLocateHttps', 'locateerror' => 'OpenStreetMapToolLocateError',
+		'here' => 'OpenStreetMapToolHere', 'fullscreen' => 'OpenStreetMapToolFullscreen', 'fullscreenexit' => 'OpenStreetMapToolFullscreenExit',
+		'print' => 'OpenStreetMapToolPrint', 'search' => 'OpenStreetMapToolSearch', 'searchph' => 'OpenStreetMapToolSearchPlaceholder',
+		'searchnone' => 'OpenStreetMapToolSearchNone') as $key => $langkey) {
+		$txt[$key] = $langs->transnoentitiesnoconv($langkey);
+	}
+	$txt['searchmore'] = $langs->transnoentitiesnoconv("OpenStreetMapToolSearchMore", '__N__');
+	return $txt;
 }
 
 /**

@@ -83,3 +83,102 @@
 	font-weight: bold;
 }
 
+
+/* Tools of the maps (my location, full screen, print, search) */
+.osm-tools a.osm-tool {
+	display: block;
+	width: 30px;
+	height: 30px;
+	line-height: 30px;
+	text-align: center;
+	color: #333;
+	background: #fff;
+	font-size: 14px;
+}
+.osm-tools a.osm-tool:hover {
+	background: #f4f4f4;
+}
+.osm-tools a.osm-tool.osm-tool-busy span {
+	animation: osm-spin 1s linear infinite;
+}
+@keyframes osm-spin {
+	to {
+		transform: rotate(360deg);
+	}
+}
+.osm-search {
+	background: #fff;
+	border-radius: 4px;
+	box-shadow: 0 1px 5px rgba(0, 0, 0, 0.4);
+	padding: 4px;
+	width: 260px;
+	max-width: calc(100vw - 80px);
+}
+.osm-search input.osm-search-input {
+	width: 100%;
+	box-sizing: border-box;
+}
+.osm-search-results {
+	max-height: 260px;
+	overflow-y: auto;
+}
+a.osm-search-result {
+	display: block;
+	padding: 4px 6px;
+	color: #222;
+	text-decoration: none;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+a.osm-search-result:hover {
+	background: #e8eefc;
+}
+.osm-search-none {
+	padding: 4px 6px;
+}
+
+/* Full screen without the full screen of the browser (iPhone): the map covers the window */
+.osm-map-fullwindow {
+	position: fixed !important;
+	left: 0 !important;
+	top: 0 !important;
+	width: 100vw !important;
+	height: 100vh !important;
+	height: 100dvh !important;
+	z-index: 100000 !important;
+	margin: 0 !important;
+}
+html.osm-map-fullwindow-on,
+html.osm-map-fullwindow-on body {
+	overflow: hidden;
+}
+.leaflet-container:fullscreen {
+	width: 100% !important;
+	height: 100% !important;
+}
+
+/* Print of a map: only the map, on the whole page, with its attribution and scale */
+@media print {
+	html.osm-printing body * {
+		visibility: hidden;
+	}
+	html.osm-printing .osm-print-map,
+	html.osm-printing .osm-print-map * {
+		visibility: visible;
+	}
+	html.osm-printing .osm-print-map {
+		position: fixed !important;
+		left: 0;
+		top: 0;
+		width: 100% !important;
+		height: 100% !important;
+	}
+	html.osm-printing .osm-print-map .leaflet-control-zoom,
+	html.osm-printing .osm-print-map .osm-tools,
+	html.osm-printing .osm-print-map .osm-search,
+	html.osm-printing .osm-print-map .leaflet-popup {
+		display: none !important;
+	}
+}
+

@@ -203,6 +203,8 @@ if (!$resql) {
 				'lat' => (float) $point['lat'],
 				'lon' => (float) $point['lon'],
 				'natures' => openstreetmap_marker_natures($mode, $obj),
+				'name' => openstreetmap_list_name($obj),
+				'address' => openstreetmap_list_address($obj),
 				'popup' => openstreetmap_list_popup($mode, $obj, (float) $point['lat'], (float) $point['lon']),
 			);
 		} elseif (!empty($point['pending'])) {
@@ -272,6 +274,7 @@ foreach ($errors as $err) {
 print '</ul>';
 
 $jsconf = array(
+	'tools' => openstreetmap_maptools_txt(),
 	'markers' => $markers,
 	'pending' => $togeocode,
 	'nbpending' => count($pending),
@@ -310,14 +313,23 @@ print '<script>
 	fitHeight();
 
 	var map = L.map("map").setView([cfg.lat, cfg.lon], 7);
+	el.osmMap = map;	/* For other scripts of the page */
 	L.tileLayer(cfg.tileurl, {maxZoom: 19, attribution: cfg.attribution}).addTo(map);
 	L.control.scale().addTo(map);
 	var group = (typeof L.markerClusterGroup === "function") ? L.markerClusterGroup() : L.featureGroup();
 	var legend = new OsmMarkers.Legend(group, "osm_legend");
 	function addMarker(m) {
-		legend.add(OsmMarkers.marker(m.lat, m.lon, m.natures, m.popup));	/* popup escaped by the server */
+		var marker = OsmMarkers.marker(m.lat, m.lon, m.natures, m.popup);	/* popup escaped by the server */
+		marker.osmName = m.name || "";
+		marker.osmText = m.address || "";
+		legend.add(marker);
 	}
 	cfg.markers.forEach(addMarker);
+	/* My location, full screen, print, search of the markers shown by the legend */
+	new OsmMapTools(map, {txt: cfg.tools, locate: true, fullscreen: true, print: true, search: {
+		group: group,
+		markers: function() { return legend.markers.filter(function(m) { return legend.visible(m); }); }
+	}});
 	map.addLayer(group);
 	/* First view (setup): city, municipality or country of the company, or all the markers */
 	if (cfg.view.mode !== "all" && cfg.view.bbox) {

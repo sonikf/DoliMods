@@ -132,6 +132,8 @@ if (isset($point['lat'])) {
 		'lat' => (float) $point['lat'],
 		'lon' => (float) $point['lon'],
 		'natures' => openstreetmap_marker_natures($mode, $obj),
+		'name' => openstreetmap_list_name($obj),
+		'address' => openstreetmap_list_address($obj),
 		'popup' => openstreetmap_list_popup($mode, $obj, (float) $point['lat'], (float) $point['lon']),
 	));
 }

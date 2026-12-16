@@ -245,6 +245,7 @@ if ($address && $address != $object->country) {
 			}).addTo(map);
 			L.control.scale().addTo(map);
 			OsmMarkers.marker('.((float) $point['lat']).', '.((float) $point['lon']).', '.openstreetmap_json_for_script($natures).', \''.dol_escape_js($popup, 1).'\').addTo(map);
+			new OsmMapTools(map, {txt: '.openstreetmap_json_for_script(openstreetmap_maptools_txt()).', locate: true, fullscreen: true, print: true});
 		})();
 		</script>';
 		if ($directions !== '') {
