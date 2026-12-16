@@ -579,3 +579,111 @@ a.osm-route-link {
 	font-style: italic;
 }
 
+
+/* Assignment of the items of the map of events (box over the map) */
+.osm-assign-head {
+	margin: 4px 0;
+}
+ul.osm-assign-list {
+	margin: 2px 0 8px 0;
+	padding-left: 16px;
+	max-height: 180px;
+	overflow-y: auto;
+	font-size: 0.92em;
+}
+ul.osm-assign-list li {
+	margin: 2px 0;
+}
+.osm-assign-when {
+	font-weight: bold;
+}
+a.osm-assign-near {
+	display: block;
+	padding: 3px 4px;
+	border-radius: 3px;
+	color: inherit;
+	text-decoration: none;
+}
+a.osm-assign-near:hover,
+a.osm-assign-near.osm-assign-near-on {
+	background: #e8eefc;
+}
+select.osm-assign-to {
+	width: 100%;
+	box-sizing: border-box;
+}
+a.osm-assign-button {
+	margin-top: 6px;
+}
+
+/* Suggested groups of the map of events */
+.osm-suggest-group {
+	border: 1px solid #d1d5db;
+	border-radius: 4px;
+	padding: 4px 6px;
+	margin: 6px 0;
+}
+.osm-suggest-group.osm-suggest-done {
+	border-color: #16a34a;
+	background: #f0fdf4;
+}
+.osm-suggest-group.osm-suggest-error,
+.osm-suggest-group.osm-suggest-partial {
+	border-color: #dc2626;
+}
+.osm-suggest-group.osm-suggest-busy {
+	opacity: 0.6;
+}
+a.osm-suggest-title {
+	display: block;
+	color: inherit;
+	text-decoration: none;
+}
+.osm-suggest-num {
+	display: inline-block;
+	min-width: 18px;
+	padding: 0 4px;
+	margin-right: 6px;
+	border-radius: 9px;
+	color: #fff;
+	text-align: center;
+	font-weight: bold;
+	font-size: 0.9em;
+}
+.osm-suggest-group ul.osm-assign-list {
+	margin-bottom: 4px;
+	max-height: 110px;
+}
+.osm-suggest-line {
+	display: flex;
+	gap: 4px;
+	align-items: center;
+}
+.osm-suggest-line select {
+	flex: 1;
+	min-width: 0;
+}
+.osm-suggest-status {
+	color: #16a34a;
+	font-weight: bold;
+}
+a.osm-suggest-all {
+	margin: 4px 0;
+}
+.osm-suggest-label span {
+	display: inline-block;
+	min-width: 16px;
+	padding: 1px 5px;
+	border-radius: 10px;
+	border: 2px solid #fff;
+	color: #fff;
+	text-align: center;
+	font-weight: bold;
+	font-size: 12px;
+	box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+}
+@media print {
+	.osm-suggest-label {
+		display: none;
+	}
+}

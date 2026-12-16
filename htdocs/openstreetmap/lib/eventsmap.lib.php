@@ -119,6 +119,7 @@ function openstreetmap_events_items($db, $user, $from, $to, $userids, $types)
 					'fullday' => (int) $obj->fulldayevent, 'done' => ((int) $obj->percent == 100 ? 1 : 0),
 					'socid' => (int) $obj->fk_soc, 'socname' => (string) $obj->socname, 'contactid' => (int) $obj->fk_contact,
 					'location' => (string) $obj->location, 'users' => $users,
+					'assignable' => ($user->hasRight('agenda', 'allactions', 'create') || ($user->hasRight('agenda', 'myactions', 'create') && (int) $obj->fk_user_action == (int) $user->id)) ? 1 : 0,
 					'url' => DOL_URL_ROOT.'/comm/action/card.php?id='.((int) $obj->id),
 				);
 			}
@@ -175,6 +176,7 @@ function openstreetmap_events_items($db, $user, $from, $to, $userids, $types)
 					'fullday' => ($obj->linedate ? 0 : 1), 'done' => ((int) $obj->fk_statut == 3 ? 1 : 0),
 					'socid' => (int) $obj->fk_soc, 'socname' => (string) $obj->socname, 'contactid' => 0, 'location' => '',
 					'users' => array(), 'author' => (int) $obj->fk_user_author,
+					'assignable' => $user->hasRight('ficheinter', 'creer') ? 1 : 0,
 					'url' => DOL_URL_ROOT.'/fichinter/card.php?id='.((int) $obj->rowid),
 				);
 			}
@@ -481,4 +483,144 @@ function openstreetmap_events_period($period, $from = 0, $to = 0)
 	}
 	// @phpstan-ignore argument.type (the PHPDoc of dol_time_plus_duree() wrongly types $duration_unit as int in Dolibarr 18)
 	return array($today, dol_time_plus_duree($today, 1, 'd'));
+}
+
+/**
+ *  Return who items can be assigned to (active employees), grouped for a list of choices
+ *
+ *  @param		DoliDB		$db			Database handler
+ *  @return		array<string,array<string,string>>		Name per key, per group
+ *  @phan-suppress PhanPluginMoreSpecificActualReturnType
+ */
+function openstreetmap_events_assign_choices($db)
+{
+	global $langs;
+
+	$groups = array();
+	$group = $langs->transnoentitiesnoconv("Users");
+	$sql = "SELECT u.rowid, u.firstname, u.lastname, u.login FROM ".$db->prefix()."user as u";
+	$sql .= " WHERE u.statut = 1 AND u.entity IN (".getEntity('user').") AND (u.fk_soc IS NULL OR u.fk_soc = 0)";
+	$sql .= " ORDER BY u.lastname ASC, u.firstname ASC";
+	$sql .= $db->plimit(500);
+	$resql = $db->query($sql);
+	if ($resql) {
+		while ($obj = $db->fetch_object($resql)) {
+			$groups[$group]['user-'.((int) $obj->rowid)] = trim($obj->firstname.' '.$obj->lastname) ?: (string) $obj->login;
+		}
+		$db->free($resql);
+	}
+	return $groups;
+}
+
+/**
+ *  Assign events and interventions to an employee, each checked with the permissions of the user.
+ *  An item that can not be assigned is reported, the others are assigned.
+ *
+ *  @param		DoliDB		$db				Database handler
+ *  @param		User		$user			User who assigns
+ *  @param		string[]	$keys			Keys of the items
+ *  @param		string		$assignee		Key of the employee ('user-<id>')
+ *  @return		array{assigned:string[],errors:string[]}
+ */
+function openstreetmap_events_assign($db, $user, $keys, $assignee)
+{
+	global $langs;
+
+	$langs->loadLangs(array("agenda", "interventions", "openstreetmap@openstreetmap"));
+	$result = array('assigned' => array(), 'errors' => array());
+	$touser = new User($db);
+	if (!preg_match('/^user-([0-9]+)$/', (string) $assignee, $reg) || $touser->fetch((int) $reg[1]) <= 0 || (int) $touser->status != 1) {
+		$result['errors'][] = $langs->transnoentitiesnoconv("OpenStreetMapAssignNoAssignee");
+		return $result;
+	}
+	foreach ($keys as $key) {
+		$itemkey = is_string($key) ? $key : '';
+		if (!preg_match('/^(event|intervention)-([0-9]+)$/', $itemkey, $reg)) {
+			continue;
+		}
+		$error = ($reg[1] == 'event' ? openstreetmap_events_assign_event($db, $user, (int) $reg[2], $touser) : openstreetmap_events_assign_intervention($db, $user, (int) $reg[2], $touser));
+		if ($error === '') {
+			$result['assigned'][] = $itemkey;
+		} else {
+			$result['errors'][] = $error;
+		}
+	}
+	return $result;
+}
+
+/**
+ *  Assign an event of the agenda to a user: the user becomes its owner and its only user
+ *
+ *  @param		DoliDB		$db			Database handler
+ *  @param		User		$user		User who assigns
+ *  @param		int			$id			Id of the event
+ *  @param		User		$touser		User to assign
+ *  @return		string					'' if OK, error message if KO
+ */
+function openstreetmap_events_assign_event($db, $user, $id, $touser)
+{
+	global $langs;
+
+	require_once DOL_DOCUMENT_ROOT.'/comm/action/class/actioncomm.class.php';
+	$event = new ActionComm($db);
+	if ($event->fetch($id) <= 0) {
+		return $langs->transnoentitiesnoconv("OpenStreetMapAssignNotFound", 'event-'.$id);
+	}
+	$mine = ((int) $event->userownerid == (int) $user->id);
+	if (!$user->hasRight('agenda', 'allactions', 'create') && !($mine && $user->hasRight('agenda', 'myactions', 'create'))) {
+		return $langs->transnoentitiesnoconv("OpenStreetMapAssignNotAllowed", $event->label);
+	}
+	$event->fetch_userassigned();
+	$event->userownerid = (int) $touser->id;
+	// @phpstan-ignore assign.propertyType (Dolibarr 18 types ActionComm::$userassigned as array<int>)
+	$event->userassigned = array((int) $touser->id => array('id' => (int) $touser->id, 'transparency' => 1));
+	if ($event->update($user) <= 0) {
+		dol_syslog("openstreetmap_events_assign_event: ".$event->error, LOG_ERR);
+		return $event->label.': '.$event->error;
+	}
+	return '';
+}
+
+/**
+ *  Assign an intervention to a user: the user replaces its internal contacts "Intervening" and "Responsible for
+ *  intervention follow-up" (as "Intervening" when this type of contact is active)
+ *
+ *  @param		DoliDB		$db			Database handler
+ *  @param		User		$user		User who assigns
+ *  @param		int			$id			Id of the intervention
+ *  @param		User		$touser		User to assign
+ *  @return		string					'' if OK, error message if KO
+ */
+function openstreetmap_events_assign_intervention($db, $user, $id, $touser)
+{
+	global $langs;
+
+	require_once DOL_DOCUMENT_ROOT.'/fichinter/class/fichinter.class.php';
+	if (!$user->hasRight('ficheinter', 'creer')) {
+		return $langs->transnoentitiesnoconv("OpenStreetMapAssignNotAllowed", 'intervention-'.$id);
+	}
+	$inter = new Fichinter($db);
+	if ($inter->fetch($id) <= 0) {
+		return $langs->transnoentitiesnoconv("OpenStreetMapAssignNotFound", 'intervention-'.$id);
+	}
+	$code = 'INTERREPFOLL';
+	$sql = "SELECT rowid FROM ".$db->prefix()."c_type_contact WHERE element = 'fichinter' AND source = 'internal' AND code = 'INTERVENING' AND active = 1";
+	$sql .= $db->plimit(1);
+	$resql = $db->query($sql);
+	if ($resql && $db->num_rows($resql)) {
+		$code = 'INTERVENING';
+	}
+	$db->begin();
+	foreach ($inter->liste_contact(-1, 'internal') as $contact) {
+		if (in_array($contact['code'], array('INTERVENING', 'INTERREPFOLL')) && $inter->delete_contact((int) $contact['rowid']) <= 0) {
+			$db->rollback();
+			return $inter->ref.': '.$inter->error;
+		}
+	}
+	if ($inter->add_contact((int) $touser->id, $code, 'internal') <= 0) {
+		$db->rollback();
+		return $inter->ref.': '.$inter->error;
+	}
+	$db->commit();
+	return '';
 }

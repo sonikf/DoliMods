@@ -92,6 +92,13 @@ $items = openstreetmap_events_items($db, $user, $from, $to, $search_users, $type
 $items = openstreetmap_events_places($db, $user, $items);
 $assignees = openstreetmap_events_assignees($db, $items);
 $oneday = (($to - $from) <= 86400 + 3600);
+$canassign = false;
+foreach ($items as $item) {
+	if (!empty($item['assignable'])) {
+		$canassign = true;
+		break;
+	}
+}
 
 $form = new Form($db);
 $title = $langs->trans("OpenStreetMapEventsMap");
@@ -173,6 +180,7 @@ foreach ($items as $i => $item) {
 		'tag' => ($item['fullday'] ? '' : dol_print_date($item['start'], ($oneday ? 'hour' : '%a %H:%M'), 'tzuserrel')),
 		'name' => $what.($place['name'] !== '' ? ' - '.$place['name'] : ($item['socname'] !== '' ? ' - '.$item['socname'] : '')), 'text' => $when, 'done' => $item['done'],
 		'assignees' => array_values(array_intersect($item['assignees'], array_keys($assignees))),
+		'assignable' => (int) $item['assignable'],
 		'place' => $jsplace,
 		'popup' => $popup,
 		'what' => $what,
@@ -182,6 +190,7 @@ foreach ($items as $i => $item) {
 print openstreetmap_include_leaflet(1);
 print '<div id="osm_events_legend" class="osm-events-legend"></div>';
 print '<div id="map" class="divmap osm-events-map" style="width: 100%; height: 600px;"></div>';
+print '<div id="osm_assign" class="osm-route osm-assign"></div>';
 
 // List of the items (also what the map can not show: no address, not found)
 print '<div class="div-table-responsive"><table class="noborder centpercent" id="osm_events_list">';
@@ -214,16 +223,39 @@ if (!count($items)) {
 }
 print '</table></div>';
 
+$txtkeys = array(
+	'lines' => 'OpenStreetMapEventsLines', 'onmap' => 'OpenStreetMapEventsOnMap', 'notfound' => 'OpenStreetMapFixAddress',
+	'unavailable' => 'OpenStreetMapEventsNotLocatedNow', 'notassigned' => 'OpenStreetMapEventsNotAssigned',
+	'assign' => 'OpenStreetMapAssignTitle', 'pick' => 'OpenStreetMapAssignPick', 'pickstop' => 'OpenStreetMapAssignPickStop',
+	'pickhint' => 'OpenStreetMapAssignPickHint', 'unassigned' => 'OpenStreetMapAssignUnassigned', 'none' => 'OpenStreetMapAssignNone',
+	'nearest' => 'OpenStreetMapAssignNearest', 'nearestnone' => 'OpenStreetMapAssignNearestNone', 'to' => 'OpenStreetMapAssignTo',
+	'button' => 'OpenStreetMapAssignButton', 'clear' => 'OpenStreetMapAssignClear', 'noassignee' => 'OpenStreetMapAssignNoAssignee',
+	'notassignable' => 'OpenStreetMapAssignNotAssignable', 'unavailable2' => 'OpenStreetMapRouteUnavailable', 'fold' => 'OpenStreetMapRouteFold',
+	'unfold' => 'OpenStreetMapRouteUnfold', 'suggest' => 'OpenStreetMapSuggest', 'suggesttitle' => 'OpenStreetMapSuggestTitle',
+	'suggestclose' => 'OpenStreetMapSuggestClose', 'suggestradius' => 'OpenStreetMapSuggestRadius', 'suggesthint' => 'OpenStreetMapSuggestHint',
+	'suggestnone' => 'OpenStreetMapSuggestNone', 'suggestnobody' => 'OpenStreetMapSuggestNobody', 'suggestalldone' => 'OpenStreetMapSuggestAllDone',
+	'suggestsomeerror' => 'OpenStreetMapSuggestSomeError', 'suggestvisit' => 'OpenStreetMapSuggestVisit',
+);
 $txt = array();
-foreach (array('lines' => 'OpenStreetMapEventsLines', 'onmap' => 'OpenStreetMapEventsOnMap', 'notfound' => 'OpenStreetMapFixAddress',
-	'unavailable' => 'OpenStreetMapEventsNotLocatedNow', 'notassigned' => 'OpenStreetMapEventsNotAssigned') as $key => $langkey) {
+foreach ($txtkeys as $key => $langkey) {
 	$txt[$key] = $langs->transnoentitiesnoconv($langkey);
 }
+$txt['selected'] = $langs->transnoentitiesnoconv("OpenStreetMapAssignSelected", '__N__');
+$txt['done'] = $langs->transnoentitiesnoconv("OpenStreetMapAssignDone", '__N__');
+$txt['suggestall'] = $langs->transnoentitiesnoconv("OpenStreetMapSuggestAll", '__N__');
+$txt['suggestvisits'] = $langs->transnoentitiesnoconv("OpenStreetMapSuggestVisits", '__N__');
+$txt['suggestspan'] = $langs->transnoentitiesnoconv("OpenStreetMapSuggestSpan", '__KM__');
+$txt['nearestitem'] = $langs->transnoentitiesnoconv("OpenStreetMapAssignNearestItem", '__KM__', '__N__');
 
 $jsconf = array(
 	'items' => $data,
 	'assignees' => array_values($assignees),
+	'canassign' => $canassign ? 1 : 0,
+	'choices' => ($canassign ? openstreetmap_events_assign_choices($db) : array()),
+	'groupkm' => min(50, max(0.5, (float) getDolGlobalString('OPENSTREETMAP_EVENTS_GROUP_KM', '5'))),
 	'geocodeurl' => dol_buildpath('/openstreetmap/ajax/geocode.php', 1),
+	'eventsurl' => dol_buildpath('/openstreetmap/ajax/events.php', 1),
+	'token' => currentToken(),
 	'editurls' => $editurls,
 	'view' => openstreetmap_map_view($db),
 	'lat' => (float) getDolGlobalString('OPENSTREETMAP_DEFAULT_LAT', '52.2'),
