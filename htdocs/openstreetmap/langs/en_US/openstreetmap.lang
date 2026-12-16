@@ -136,3 +136,16 @@ OPENSTREETMAP_RESPONSE_TIMEOUT=Timeout for the answer of external services
 OPENSTREETMAP_RESPONSE_TIMEOUTDesc=Seconds to wait for a whole answer (default 8). A short value keeps Dolibarr responsive when a service is slow.
 # Colored markers
 OpenStreetMapNoNature=Other
+# Directions
+OpenStreetMapDirections=Directions
+OpenStreetMapDirectionsService=Route planner of the link "Directions"
+OpenStreetMapDirectionsServiceDesc=Site opened in a new tab to drive to a marker. Nothing is sent to it before the link is clicked.
+OpenStreetMapDirectionsOsm=OpenStreetMap (OSRM)
+OpenStreetMapDirectionsGoogle=Google Maps
+OpenStreetMapDirectionsGraphhopper=GraphHopper Maps
+OpenStreetMapDirectionsNone=No link
+OpenStreetMapDirectionsFrom=Start of the route
+OpenStreetMapDirectionsFromAuto=Automatic (computer: company, phone/tablet: position)
+OpenStreetMapDirectionsFromCompany=Address of my company
+OpenStreetMapDirectionsFromDevice=Position of the device (asked by the service)
+OpenStreetMapDirectionsFromDesc=The address of the company comes from Home > Setup > Company/Organization. The position of the device needs Dolibarr in https and the permission of the user; without it, the start is typed in the planner.

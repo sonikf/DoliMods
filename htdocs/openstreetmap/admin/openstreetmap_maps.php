@@ -67,8 +67,12 @@ if ($actionsave) {
 
 	$res=0;
 	$res+=dolibarr_set_const($db, 'OPENSTREETMAP_MAPS_ZOOM_LEVEL', (string) max(2, min(18, GETPOSTINT('OPENSTREETMAP_MAPS_ZOOM_LEVEL') ? GETPOSTINT('OPENSTREETMAP_MAPS_ZOOM_LEVEL') : 15)), 'chaine', 0, '', $conf->entity);
+	$directions = GETPOST('OPENSTREETMAP_DIRECTIONS', 'aZ09');
+	$res+=dolibarr_set_const($db, 'OPENSTREETMAP_DIRECTIONS', (in_array($directions, array('osm', 'graphhopper', 'google', 'none')) ? $directions : 'osm'), 'chaine', 0, '', $conf->entity);
+	$directionsfrom = GETPOST('OPENSTREETMAP_DIRECTIONS_FROM', 'aZ09');
+	$res+=dolibarr_set_const($db, 'OPENSTREETMAP_DIRECTIONS_FROM', (in_array($directionsfrom, array('auto', 'company', 'device')) ? $directionsfrom : 'auto'), 'chaine', 0, '', $conf->entity);
 
-	if ($res == 1) {
+	if ($res == 3) {
 		$db->commit();
 		setEventMessages($langs->trans("SetupSaved"), null, 'mesgs');
 	} else {
@@ -126,6 +130,26 @@ print '<br><br>';
 
 print $langs->trans("OpenStreetMapZoomLevel", 2, 18).': ';
 print '<input class="flat" name="OPENSTREETMAP_MAPS_ZOOM_LEVEL" id="OPENSTREETMAP_MAPS_ZOOM_LEVEL" value="'.(GETPOSTISSET("OPENSTREETMAP_MAPS_ZOOM_LEVEL") ? GETPOST("OPENSTREETMAP_MAPS_ZOOM_LEVEL", 'int') : getDolGlobalInt('OPENSTREETMAP_MAPS_ZOOM_LEVEL', 15)).'" size="2">';
+print '<br>';
+
+// Link "Directions" in the popups of the markers and on the map of a card
+print $langs->trans("OpenStreetMapDirectionsService").': ';
+print $form->selectarray('OPENSTREETMAP_DIRECTIONS', array(
+	'osm' => $langs->trans("OpenStreetMapDirectionsOsm"),
+	'graphhopper' => $langs->trans("OpenStreetMapDirectionsGraphhopper"),
+	'google' => $langs->trans("OpenStreetMapDirectionsGoogle"),
+	'none' => $langs->trans("OpenStreetMapDirectionsNone"),
+), getDolGlobalString('OPENSTREETMAP_DIRECTIONS', 'osm'), 0, 0, 0, '', 0, 0, 0, '', 'minwidth200');
+print ' <span class="opacitymedium small">'.$langs->trans("OpenStreetMapDirectionsServiceDesc").'</span>';
+print '<br>';
+
+print $langs->trans("OpenStreetMapDirectionsFrom").': ';
+print $form->selectarray('OPENSTREETMAP_DIRECTIONS_FROM', array(
+	'auto' => $langs->trans("OpenStreetMapDirectionsFromAuto"),
+	'company' => $langs->trans("OpenStreetMapDirectionsFromCompany"),
+	'device' => $langs->trans("OpenStreetMapDirectionsFromDevice"),
+), getDolGlobalString('OPENSTREETMAP_DIRECTIONS_FROM', 'auto'), 0, 0, 0, '', 0, 0, 0, '', 'minwidth200');
+print ' <span class="opacitymedium small">'.$langs->trans("OpenStreetMapDirectionsFromDesc").'</span>';
 
 print '</div>';
 

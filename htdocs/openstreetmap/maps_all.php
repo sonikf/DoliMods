@@ -193,7 +193,7 @@ if (!$resql) {
 				'lat' => (float) $point['lat'],
 				'lon' => (float) $point['lon'],
 				'natures' => openstreetmap_marker_natures($mode, $obj),
-				'popup' => openstreetmap_list_popup($mode, $obj),
+				'popup' => openstreetmap_list_popup($mode, $obj, (float) $point['lat'], (float) $point['lon']),
 			);
 		} elseif (!empty($point['pending'])) {
 			$pending[] = (int) $obj->id;

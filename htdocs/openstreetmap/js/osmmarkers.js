@@ -102,4 +102,70 @@
 	};
 
 	window.OsmMarkers = {icon: icon, marker: marker, Legend: Legend};
+
+	/* ---------- Directions ---------- */
+
+	/* Position of the device, or null when not available (refused, no https, timeout) */
+	function getPosition() {
+		return new Promise(function(resolve) {
+			if (!window.isSecureContext || !navigator.geolocation) {
+				resolve(null);
+				return;
+			}
+			navigator.geolocation.getCurrentPosition(function(pos) {
+				resolve({lat: pos.coords.latitude, lon: pos.coords.longitude});
+			}, function() {
+				resolve(null);
+			}, {enableHighAccuracy: true, timeout: 10000, maximumAge: 60000});
+		});
+	}
+
+	/* Open a new tab during the click (so it is not blocked); the returned function loads the URL in it later */
+	function openLater() {
+		var w = window.open("", "_blank");
+		if (w) {
+			try {
+				w.opener = null;
+			} catch (e) {
+				/* Ignore */
+			}
+		}
+		return function(url) {
+			if (w && !w.closed) {
+				w.location.replace(url);
+			} else {
+				window.location.href = url;
+			}
+		};
+	}
+
+	function coord(p) {
+		return Number(p.lat).toFixed(6) + "," + Number(p.lon).toFixed(6);
+	}
+
+	/* Link "Directions" starting from the device: add its position as start. Without it, the planner asks the start. */
+	document.addEventListener("click", function(e) {
+		var a = e.target && e.target.closest ? e.target.closest("a.osm-directions[data-osm-gps]") : null;
+		if (!a) {
+			return;
+		}
+		e.preventDefault();
+		var go = openLater();
+		getPosition().then(function(pos) {
+			var url = new URL(a.href);
+			if (pos) {
+				if (a.getAttribute("data-osm-gps") === "graphhopper") {
+					var points = url.searchParams.getAll("point");
+					points[0] = coord(pos);
+					url.searchParams.delete("point");
+					points.forEach(function(p) { url.searchParams.append("point", p); });
+				} else {
+					url.searchParams.set("from", coord(pos));
+				}
+			}
+			go(url.toString());
+		});
+	});
+
+	window.OsmDirections = {getPosition: getPosition, openLater: openLater, coord: coord};
 })(window);

@@ -229,6 +229,10 @@ if ($address && $address != $object->country) {
 
 		$objectname = (isset($object->name) && $object->name ? $object->name : $object->getFullName($langs));
 		$popup = '<b>'.dol_escape_htmltag($objectname).'</b><br>'.dol_escape_htmltag($address);
+		$directions = openstreetmap_directions_link((float) $point['lat'], (float) $point['lon']);
+		if ($directions !== '') {
+			$popup .= '<br>'.$directions;
+		}
 
 		print openstreetmap_include_leaflet(0);
 		print '<div id="map" class="divmap" style="width: '.($dol_openinpopup ? '100%' : '90%').'; height: 500px; margin: 0 auto;"></div>';
@@ -243,6 +247,9 @@ if ($address && $address != $object->country) {
 			OsmMarkers.marker('.((float) $point['lat']).', '.((float) $point['lon']).', '.openstreetmap_json_for_script($natures).', \''.dol_escape_js($popup, 1).'\').addTo(map);
 		})();
 		</script>';
+		if ($directions !== '') {
+			print '<div class="center paddingtop">'.openstreetmap_directions_link((float) $point['lat'], (float) $point['lon'], 'button smallpaddingimp').'</div>';
+		}
 	} else {
 		print $langs->trans('OpenStreetMapMapsAddressNotFound');
 		if (!empty($point['label'])) {

@@ -1206,13 +1206,118 @@ function openstreetmap_asset_url($relpath)
 }
 
 /**
+ *  Return the route planner of the links "Directions" (OPENSTREETMAP_DIRECTIONS)
+ *
+ *  @return		string		'osm' (default), 'graphhopper', 'google' or '' (disabled)
+ */
+function openstreetmap_directions_service()
+{
+	$service = getDolGlobalString('OPENSTREETMAP_DIRECTIONS', 'osm');
+	return in_array($service, array('osm', 'graphhopper', 'google')) ? $service : '';
+}
+
+/**
+ *  Return where directions start for the current user (OPENSTREETMAP_DIRECTIONS_FROM).
+ *  'auto' (default): from the device on a phone or a tablet, from the company on a computer.
+ *
+ *  @return		string		'company' or 'device'
+ */
+function openstreetmap_directions_start()
+{
+	global $conf;
+
+	$setting = getDolGlobalString('OPENSTREETMAP_DIRECTIONS_FROM', 'auto');
+	if ($setting == 'company' || $setting == 'device') {
+		return $setting;
+	}
+	$layout = (isset($conf->browser) && !empty($conf->browser->layout)) ? $conf->browser->layout : 'classic';
+	return in_array($layout, array('phone', 'tablet')) ? 'device' : 'company';
+}
+
+/**
+ *  Return the address of the company on one line ('' if not defined)
+ *
+ *  @return		string		Address
+ */
+function openstreetmap_company_address()
+{
+	global $mysoc;
+
+	if (!is_object($mysoc)) {
+		return '';
+	}
+	return trim(str_replace(array("\r\n", "\r", "\n"), ', ', (string) dol_format_address($mysoc, 1, ', ')), ' ,');
+}
+
+/**
+ *  Return the URL of the directions to a point.
+ *  Nothing is sent to the planner before the user clicks the link.
+ *
+ *  @param		float		$lat		Latitude of the destination
+ *  @param		float		$lon		Longitude of the destination
+ *  @return		string					URL, or '' when directions are disabled
+ */
+function openstreetmap_directions_url($lat, $lon)
+{
+	$service = openstreetmap_directions_service();
+	if ($service === '') {
+		return '';
+	}
+	$to = sprintf('%.6F,%.6F', (float) $lat, (float) $lon);
+	$from = (openstreetmap_directions_start() == 'company') ? openstreetmap_company_address() : '';
+	if ($service == 'google') {
+		$params = array('api' => '1', 'destination' => $to, 'travelmode' => 'driving');
+		if ($from !== '') {
+			$params['origin'] = $from;
+		}
+		return 'https://www.google.com/maps/dir/?'.http_build_query($params, '', '&', PHP_QUERY_RFC3986);
+	}
+	if ($service == 'graphhopper') {
+		// An empty first point lets the user type the start
+		return 'https://graphhopper.com/maps/?point='.rawurlencode($from).'&point='.rawurlencode($to).'&profile=car';
+	}
+	$params = array('engine' => 'fossgis_osrm_car');
+	if ($from !== '') {
+		$params['from'] = $from;
+	}
+	$params['to'] = $to;
+	return 'https://www.openstreetmap.org/directions?'.http_build_query($params, '', '&', PHP_QUERY_RFC3986);
+}
+
+/**
+ *  Return the HTML of a link to the directions to a point, or '' when directions are disabled.
+ *  With a start from the device, js/osmmarkers.js adds the position of the device (data-osm-gps), except for
+ *  Google Maps which knows it.
+ *
+ *  @param		float		$lat		Latitude of the destination
+ *  @param		float		$lon		Longitude of the destination
+ *  @param		string		$morecss	More CSS classes for the link
+ *  @return		string					HTML
+ */
+function openstreetmap_directions_link($lat, $lon, $morecss = '')
+{
+	global $langs;
+
+	$url = openstreetmap_directions_url($lat, $lon);
+	if ($url === '') {
+		return '';
+	}
+	$langs->load("openstreetmap@openstreetmap");
+	$service = openstreetmap_directions_service();
+	$gps = ($service != 'google' && openstreetmap_directions_start() == 'device');
+	return '<a class="osm-directions'.($morecss ? ' '.dol_escape_htmltag($morecss) : '').'" href="'.dol_escape_htmltag($url).'"'.($gps ? ' data-osm-gps="'.$service.'"' : '').' target="_blank" rel="noopener noreferrer"><span class="fa fa-route paddingright"></span>'.dol_escape_htmltag($langs->trans("OpenStreetMapDirections")).'</a>';
+}
+
+/**
  *  Return the HTML of the popup of a marker on the map of all objects (all values escaped)
  *
  *  @param		string		$mode		'thirdparty', 'contact' or 'member'
  *  @param		object		$obj		Row of openstreetmap_list_sql()
+ *  @param		?float		$lat		Latitude of the marker, for the link "Directions" (null = no link)
+ *  @param		?float		$lon		Longitude of the marker
  *  @return		string					HTML
  */
-function openstreetmap_list_popup($mode, $obj)
+function openstreetmap_list_popup($mode, $obj, $lat = null, $lon = null)
 {
 	if ($mode == 'thirdparty') {
 		$url = DOL_URL_ROOT.'/societe/card.php?socid='.((int) $obj->id);
@@ -1228,6 +1333,12 @@ function openstreetmap_list_popup($mode, $obj)
 	}
 	if (!empty($obj->email)) {
 		$popup .= '<br>'.dol_escape_htmltag($obj->email);
+	}
+	if ($lat !== null && $lon !== null) {
+		$directions = openstreetmap_directions_link((float) $lat, (float) $lon);
+		if ($directions !== '') {
+			$popup .= '<br>'.$directions;
+		}
 	}
 	return $popup;
 }

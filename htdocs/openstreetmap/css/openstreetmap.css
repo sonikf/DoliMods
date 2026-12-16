@@ -71,3 +71,9 @@
 	font-size: 0.85em;
 }
 
+
+/* Link to the directions in popups */
+.leaflet-popup-content a.osm-directions {
+	display: inline-block;
+	margin-top: 4px;
+}
